@@ -7,4 +7,5 @@ dependencies = [
     "PyGithub==2.11.0",
     "python-gitlab==6.5.0",
     "sentry-sdk==2.78.0",
+    "dateparser==1.4.3",
 ]

@@ -5,20 +5,42 @@ SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 
 # Configure spack
 echo "Configuring spack shell..."
-. /app/spack/share/spack/setup-env.sh
+. ${SPACK_ROOT:-/app/spack}/share/spack/setup-env.sh
 echo "Configuring spack shell...done"
 
 # Use the $SPACKROOT/etc/ dir for configs
 export SPACK_DISABLE_LOCAL_CONFIG=1
 
+# Load the environment configs
+gitlab_url=${GITLAB_URL:-"https://gitlab.spack.io"}
+readonly gitlab_url
+gitlab_project=${GITLAB_PROJECT:-"spack/spack-packages"}
+readonly gitlab_project
+buildcache_url=${BUILDCACHE_URL:-"s3://spack-binaries/develop/"}
+readonly buildcache_url
+ref="${PRUNE_REF:-develop}"
+readonly ref
+since_days="${PRUNE_SINCE_DAYS:-14}"
+readonly since_days
+
 # Environment variables from cronjob
 echo "Configuration:"
-echo "  GITLAB_URL: ${GITLAB_URL}"
-echo "  GITLAB_PROJECT: ${GITLAB_PROJECT}"
-echo "  BUILDCACHE_URL: ${BUILDCACHE_URL}"
-echo "  PRUNE_REF: ${PRUNE_REF}"
-echo "  PRUNE_SINCE_DAYS: ${PRUNE_SINCE_DAYS}"
+echo "  GITLAB_URL: ${gitlab_url}"
+echo "  GITLAB_PROJECT: ${gitlab_project}"
+echo "  BUILDCACHE_URL: ${buildcache_url}"
+echo "  PRUNE_REF: ${ref}"
+echo "  PRUNE_SINCE_DAYS: ${since_days}"
 echo "  PRUNE_DRY_RUN: ${PRUNE_DRY_RUN:=false}"
+
+readonly PRUNE_DRY_RUN
+
+maybe() {
+  if [[ "${PRUNE_DRY_RUN}" == "true" ]]; then
+    echo "$@"
+  else
+    "$@"
+  fi
+}
 
 dry_run_args=()
 if [[ "${PRUNE_DRY_RUN}" == "true" ]]; then
@@ -27,60 +49,47 @@ fi
 
 # Calculate date range
 now=$(date --iso-8601)
-since_date=$(date --iso-8601 -d "${PRUNE_SINCE_DAYS} days ago")
+since_date=$(date --iso-8601 -d "${since_days} days ago")
 echo "Pruning binaries older than: ${since_date}"
 
 # Create keep list from GitLab pipelines
+keeplist_file="keeplist.txt"
 echo "Fetching keep hashes from GitLab pipelines..."
 python3 ${SCRIPT_DIR}/fetch_keeplists.py \
-  --gitlab-url "${GITLAB_URL}" \
-  --project "${GITLAB_PROJECT}" \
-  --ref "${PRUNE_REF}" \
-  --since-days "${PRUNE_SINCE_DAYS}"
-echo "Keep lists created with $(wc -l < develop_keeplist.txt) total hashes"
+  --gitlab-url "${gitlab_url}" \
+  --project "${gitlab_project}" \
+  --ref "${ref}" \
+  --pipelines-since "${since_days} days ago" \
+  --snapshots-since "2 months ago" # Keep safely below the 90-day GitLab artifact expiry (default_artifacts_expire_in)
+echo "Keep lists created with $(wc -l < ${keeplist_file}) total hashes"
 
-prune_stack() {
-  local keeplist_file=$1
-  stack="${keeplist_file%_keeplist.txt}"
-  echo "Start pruning process for $stack buildcache"
+# Add the top-level mirror
+mirror="develop"
+echo "Adding mirror ${mirror}..."
+spack mirror add "${mirror}" "${buildcache_url}"
+echo "Adding mirror ${mirror}... done!"
 
-  # Store keeplist in S3 for potential future debugging
-  aws s3 cp ${keeplist_file} s3://spack-logs/pruning/${now}/${keeplist_file}
+echo "Start pruning process for buildcache"
+# Store keeplist in S3 for potential future debugging
+aws s3 cp ${keeplist_file} s3://spack-logs/pruning/${now}/${keeplist_file}
 
-  # Add the mirror
-  echo "Adding mirror $stack..."
-  if [[ "$stack" == "develop" ]]; then
-    spack mirror add "${stack}" "${BUILDCACHE_URL}"
-  else
-    spack mirror add "${stack}" "${BUILDCACHE_URL}/${stack}"
-  fi
-  echo "Adding mirror $stack... done!"
+# Run pruning with keeplist (prune.py handles --dry-run itself)
+echo "Running buildcache prune for ${mirror}..."
+prune_status=0
+spack --debug python prune.py --mirror "${mirror}" --keeplist "${keeplist_file}" "${dry_run_args[@]}" || prune_status=$?
+echo "Running buildcache prune for ${mirror}... done!"
 
-  # Run pruning with keeplist
-  echo "Running buildcache prune for $stack..."
-  spack --debug python prune.py --mirror "${stack}" --keeplist "${keeplist_file}" "${dry_run_args[@]}"
-  echo "Running buildcache prune for $stack... done!"
+# Update the mirror index, even if the prune failed: it may have deleted specs first
+# (nothing was deleted on a dry run, so leave the index alone)
+echo "Updating mirror index for ${mirror}..."
+maybe spack buildcache update-index "${mirror}"
+echo "Updating mirror index for ${mirror}... done!"
+echo ""
 
-  # Update the mirror index (nothing was deleted on a dry run, so leave the index alone)
-  if [[ "${PRUNE_DRY_RUN}" != "true" ]]; then
-    echo "Updating mirror index for $stack..."
-    spack buildcache update-index "${stack}"
-    echo "Updating mirror index for $stack... done!"
-  fi
-  echo ""
-}
-
-# Prune each stack-specific buildcache.
-for file in *_keeplist.txt; do
-  # Save the top-level develop cache for last.
-  if [[ "$file" == "develop_keeplist.txt" ]]; then
-    continue
-  fi
-  prune_stack "$file"
-done
-
-# Prune the top-level develop buildcache.
-prune_stack "develop_keeplist.txt"
+if (( prune_status != 0 )); then
+  echo "Buildcache prune for ${mirror} failed (exit ${prune_status})" >&2
+  exit "${prune_status}"
+fi
 
 echo "Pruning PR Mirrors"
 
