@@ -176,9 +176,9 @@ if __name__ == "__main__":
             total_bytes += delete_prefix(s3, args.bucket, p, args.dryrun)
 
     # Only go up to petabytes, anything more than than is concerning
-    unit = ("", "M", "G", "T", "P")
+    unit = ("", "K", "M", "G", "T", "P")
     index = 0
-    while total_bytes > 10240 and index < 4:
+    while total_bytes > 10240 and index < len(unit) - 1:
         index += 1
         total_bytes /= 1024
 
