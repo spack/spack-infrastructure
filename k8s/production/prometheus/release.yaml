@@ -117,14 +117,17 @@ spec:
               resources:
                 requests:
                   storage: 200Gi
-        # Memory scales with the number of active series, which tracks CI load.
-        # 30-day peak was ~26.6G (8.9M head series); quiet periods use ~3G.
+        # Memory tracks active series, which grow with in-cluster build pods.
+        # Peaks Nov 2-Dec 5 2026 (build runners at 0): 3.1Gi working set,
+        # 0.87M head series, 0.7 CPU. Limit covers ~8Gi RSS during compactions.
+        # Raise these before scaling build runners back up: with them running
+        # (Oct 2026), Prometheus peaked at 26.6G and 8.9M head series.
         resources:
           requests:
-            cpu: 1500m
-            memory: 32G
+            cpu: 500m
+            memory: 4Gi
           limits:
-            memory: 40G
+            memory: 10Gi
         podMetadata:
           annotations:
             # Restarting Prometheus means a WAL replay and a gap in metrics
