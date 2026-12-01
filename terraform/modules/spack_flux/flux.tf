@@ -5,7 +5,7 @@ resource "flux_bootstrap_git" "this" {
   # k8s/*/flux-system/gotk-components.yaml from this, so upgrade Flux by
   # changing this value, never by editing that file. Renovate bumps it via the
   # custom manager in .github/renovate.json5.
-  version = "v2.10.0"
+  version = "v2.10.1"
 
   toleration_keys = ["CriticalAddonsOnly"]
 }
