@@ -51,7 +51,7 @@ A view index lists only a subset of the mirror's specs and lives at `v3/manifest
 | `snapshots/develop-latest` | Kept while every spec it lists survives the prune; otherwise emptied. |
 | Any other view (e.g. a stack removed from CI) | Emptied once it hasn't been updated for `PRUNE_SINCE_DAYS` days. A recently updated one is left alone and logged. |
 
-CI keeps appending to stack views while the pruner runs, and specs from pipelines that started after the keep list was built aren't in the stack's hashes yet. So a stack view isn't simply overwritten. Just before writing it, `update_views.py` re-reads the view's current index and carries over the entries CI pushed after the run started (`--run-started`), as long as the prune won't delete them: their hash is in the keep list, or their spec manifest is newer than the prune's cutoff (see [Pruning](#pruning)). An entry that wasn't in the initial listing is carried over only if its manifest still exists. Older entries are not carried over, even when the prune keeps them (for example because a snapshot needs them), so a stack view lists the stack's recent specs rather than everything that survives.
+CI keeps appending to stack views while the pruner runs, and specs from pipelines that started after the keep list was built aren't in the stack's hashes yet. So a stack view isn't simply overwritten. Just before writing it, `update_views.py` re-reads the view's current index and carries over the entries CI pushed after the run started (`--run-started`), as long as the prune won't delete them: their hash is in the keep list, or their spec manifest is newer than the prune's cutoff (see [Pruning](#pruning)). An entry that wasn't in the initial listing is carried over only if its manifest still exists. On S3 the write is conditional on the index being unchanged since that re-read; if CI wrote it in between, `update_views.py` reads it again and retries, up to 3 times. Older entries are not carried over, even when the prune keeps them (for example because a snapshot needs them), so a stack view lists the stack's recent specs rather than everything that survives.
 
 Stale views are **emptied, not deleted**. A client then sees "no binaries" and builds from source, instead of finding a binary that is missing. An emptied view is also easy to recreate. A view that is already empty is left alone, so expired views aren't rewritten on every run and keep the modification time of when they were emptied.
 
@@ -64,7 +64,7 @@ Stale views are **emptied, not deleted**. A client then sees "no binaries" and b
 1. **Direct pruning**: delete every spec manifest whose hash is not in the keep list.
 2. **Orphan pruning**: delete blobs (binaries and other files) that no remaining manifest references.
 
-`prune.py` stops the orphan pass, before it deletes anything, if any manifest couldn't be read (`UnreadableManifestsError`). spack skips such a manifest with a warning, which makes the blobs it references look like orphans, so an S3 error or expired credentials would otherwise delete binaries of specs that still exist.
+spack stops the orphan pass, before it deletes anything, if a manifest can't be read or no blobs can be listed ([spack/spack#53351](https://github.com/spack/spack/pull/53351)). Otherwise the blobs of an unreadable manifest would look like orphans, and an S3 error or expired credentials would delete binaries of specs that still exist. The spack commit pinned in the `Dockerfile` must include that change.
 
 Both passes only consider objects older than the top-level `index.manifest.json`'s modification time. Anything pushed after the index was last rebuilt is never pruned in that run. This protects specs pushed while the run is in progress, but it also means a stale top-level index holds the cutoff back.
 
@@ -79,7 +79,7 @@ The main risk is over-pruning: deleting binaries that a pipeline, a snapshot, or
 
 All of these checks happen before any view index is written. A run they stop leaves the mirror and its view indices unchanged; the only cost is that the cache keeps growing until the cause is fixed. The Python errors are reported to Sentry (`python-scripts-sentry-config`). The empty-stacks check is a shell check in `entrypoint.sh`, so it shows up only as a failed Job.
 
-The orphan pass has its own check, described under [Pruning](#pruning): it runs after the views are written and after direct pruning, but stops before any orphan is deleted.
+The orphan pass has its own check in spack, described under [Pruning](#pruning): it runs after the views are written and after direct pruning, but stops before any orphan is deleted.
 
 The safety of snapshot pruning also depends on GitLab not deleting old pipelines automatically. Automatic pipeline cleanup is disabled for `spack/spack-packages`. If it were enabled, deleted snapshot pipelines would make the run stop (see above) rather than prune silently, but only for snapshots still inside the window.
 
@@ -120,8 +120,5 @@ The keep list is still uploaded to `s3://spack-logs/pruning/`.
 
 ## Known limitations
 
-* **CI and the pruner can still race on a stack view.** Neither side writes the view index conditionally, so:
-  * an entry CI appends between the pruner's re-read of a view and its write (a few seconds) is lost until CI appends it again;
-  * if CI reads a view just before the pruner rewrites it and writes just after, it puts back entries the pruner removed. Those entries point at pruned binaries until the next run.
+* **CI can still undo the pruner's view update.** If CI reads a stack view just before the pruner rewrites it and writes just after, it puts back entries the pruner removed, which then point at pruned binaries until the next run. CI's write fails and is retried instead if CI's spack also writes view indices conditionally, as `spack buildcache update-index` does since [spack/spack#52698](https://github.com/spack/spack/pull/52698).
 * **The carry-over relies on the prune's cutoff.** If the top-level index is rebuilt between the view step and the prune (for example by protected-publish), the prune deletes slightly more than `update_views.py` expected. A carried-over entry can then point at a pruned spec until the next run.
-* **Spack can't list view indices itself.** Its include pattern for index manifests (`.*index.manifest.json`) is matched as a glob, so it only matches file names starting with a dot. `update_views.py` lists them directly instead.

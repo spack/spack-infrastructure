@@ -10,7 +10,8 @@ for every view.
 CI appends to stack views while this runs, so each stack view is written as its
 stack's specs plus the entries of the view's current index that CI pushed after
 this run started and that the prune won't delete (see carry_over_view_entries),
-read just before the write.
+read just before the write. On S3 the write is conditional on the index being
+unchanged since that read, and is retried if CI wrote it in between.
 
 It also empties the view index of every view that should no longer reference
 specs in the mirror, so that pruning cannot leave it pointing at deleted
@@ -34,7 +35,6 @@ import argparse
 import contextlib
 import hashlib
 import json
-import os
 import pathlib
 import tempfile
 import time
@@ -44,16 +44,16 @@ import sentry_sdk
 
 import spack.binary_distribution as bindist
 import spack.config
-import spack.database
 import spack.spec
 import spack.stage
-import spack.util.url as url_util
 import spack.util.web as web_util
 from spack.enums import InstallRecordStatus
 from spack.mirrors.utils import require_mirror_name
 from spack.util import tty
 
 LATEST_SNAPSHOT_VIEW = "snapshots/develop-latest"
+# How often to retry a stack view write that lost a race with CI
+WRITE_ATTEMPTS = 3
 
 
 class IndexFormatError(Exception):
@@ -68,7 +68,7 @@ sentry_sdk.init(
 
 
 def manifest_hash(manifest: str) -> str:
-    # Same parsing as spack.binary_distribution._read_specs_and_push_index
+    # The hash is the last "-" field of the manifest's file name
     return manifest.split("/")[-1].split("-")[-1].split(".")[0]
 
 
@@ -91,8 +91,8 @@ def prune_cutoff(url: str) -> float:
 def add_specs_from_mirror(db, manifests, read_fn, hashes: Set[str]) -> None:
     """Add the specs in hashes that have a manifest in the mirror to db.
 
-    Same as the read loop in spack.binary_distribution._read_specs_and_push_index,
-    which can't be used directly because it also pushes the index.
+    Like spack.binary_distribution._read_specs, but a failed read is skipped with a
+    warning, as spack's update-index does: the spec is then missing from its view.
     """
     for manifest in manifests:
         if manifest_hash(manifest) not in hashes:
@@ -121,21 +121,30 @@ def add_specs_from_db(db, source, hashes: Set[str]) -> None:
             db.mark(record.spec, "in_buildcache", True)
 
 
-def read_view_index(db, url: str, view: str) -> bool:
-    """Load the current index of a view into db; False if the view has no index.
+def view_metadata(url: str, view: str):
+    return bindist.MirrorMetadata(url, bindist.CURRENT_BUILD_CACHE_LAYOUT_VERSION, view)
 
-    Same as `spack buildcache update-index --append`. An empty cache entry makes
-    spack fetch the index from the mirror instead of trusting its local cache.
+
+def read_view_index(db, url: str, view: str) -> Tuple[bool, Optional[str]]:
+    """Load the current index of a view into db.
+
+    Returns whether the view has an index, and the ETag of its index manifest (None
+    if the mirror doesn't report one, e.g. file://), for a conditional write.
     """
-    metadata = bindist.MirrorMetadata(url, bindist.CURRENT_BUILD_CACHE_LAYOUT_VERSION, view)
+    metadata = view_metadata(url, view)
     try:
-        bindist.BINARY_INDEX._fetch_and_cache_index(metadata, cache_entry={})
+        bindist.BINARY_INDEX._fetch_and_cache_index(metadata, force=True)
     except bindist.BuildcacheIndexNotExists:
-        return False
-    cache_key = bindist.BINARY_INDEX._local_index_cache[str(metadata)]["index_path"]
-    with bindist.BINARY_INDEX._index_file_cache.read_transaction(cache_key) as f:
+        return False, None
+    with bindist.BINARY_INDEX.read_index(metadata) as f:
         db._read_from_stream(f)
-    return True
+    etag = bindist.BINARY_INDEX._local_index_cache[str(metadata)].get("etag")
+    return True, etag
+
+
+def push_view_index(db, url: str, view: str, if_match: Optional[str] = None) -> None:
+    """Write db as the view's index; with if_match, only if the manifest is unchanged."""
+    bindist._url_push_index(view_metadata(url, view), db, if_match=if_match)
 
 
 def listed_specs(db) -> Iterator[spack.spec.Spec]:
@@ -151,16 +160,18 @@ def listed_specs(db) -> Iterator[spack.spec.Spec]:
 
 def carry_over_view_entries(
     db, url: str, view: str, carry_over: Callable[[spack.spec.Spec], bool]
-) -> int:
+) -> Tuple[int, Optional[str]]:
     """Add to db the entries of the view's current index that carry_over selects.
 
     This keeps specs that CI appended to the view while this job ran, which the
-    stack's lockfiles don't include yet. Returns the number of entries carried over.
+    stack's lockfiles don't include yet. Returns the number of entries carried over
+    and the ETag of the index that was read.
     """
     carried = 0
     with temporary_database() as current:
-        if not read_view_index(current, url, view):
-            return 0
+        found, etag = read_view_index(current, url, view)
+        if not found:
+            return 0, None
         for spec in listed_specs(current):
             existing = db.query_local_by_spec_hash(spec.dag_hash())
             if existing and existing.in_buildcache:
@@ -170,29 +181,19 @@ def carry_over_view_entries(
             db.add(spec)
             db.mark(spec, "in_buildcache", True)
             carried += 1
-    return carried
+    return carried, etag
 
 
 def list_view_indices(url: str) -> Dict[str, float]:
-    """Map each view in the mirror to the mtime of its index manifest.
-
-    The top-level index is reported as view "". spack's own listing
-    (get_entries_from_cache with BuildcacheComponent.INDEX) can't be used here: its
-    include pattern ".*index.manifest.json" is matched as a glob, so it only
-    matches file names that start with a dot.
-    """
-    cache_class = buildcache_class()
-    prefix = url_util.join(
-        url, *cache_class.get_relative_path_components(bindist.BuildcacheComponent.INDEX)
-    )
-    views = {}
-    for entry in web_util.list_url(prefix, recursive=True):
-        if entry.split("/")[-1] != "index.manifest.json":
-            continue
-        stat = web_util.stat_url(url_util.join(prefix, entry))
-        if stat is not None:
-            views[entry.removesuffix("index.manifest.json").rstrip("/")] = stat[1]
-    return views
+    """Map each view in the mirror to the mtime of its index manifest ("" is the top level)."""
+    index = bindist.BuildcacheComponent.INDEX
+    index_dir = "/".join(buildcache_class().get_relative_path_components(index)) + "/"
+    manifests, _ = bindist.get_entries_from_cache(url, component_type=index)
+    # .../v3/manifests/index/<view>/index.manifest.json
+    return {
+        m.partition(index_dir)[2].removesuffix("index.manifest.json").rstrip("/"): mtime
+        for m, mtime in manifests.items()
+    }
 
 
 def index_records(url: str, view: str) -> List[dict]:
@@ -238,13 +239,9 @@ def check_index_formats(url: str, views: Dict[str, float]) -> None:
 
 
 def empty_index_checksum() -> str:
-    """The checksum of the index blob _push_index writes for an empty database."""
+    """The checksum of the index blob _url_push_index writes for an empty database."""
     with temporary_database() as db:
-        index_json_path = os.path.join(str(db.database_directory), spack.database.INDEX_JSON_FILE)
-        with open(index_json_path, "w", encoding="utf-8") as f:
-            db._write_to_file(f)
-        with open(index_json_path, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
+        return hashlib.sha256(pathlib.Path(db._index_path).read_bytes()).hexdigest()
 
 
 def latest_snapshot_status(
@@ -260,7 +257,8 @@ def latest_snapshot_status(
     Returns whether to keep the view, and why.
     """
     with temporary_database() as db:
-        if not read_view_index(db, url, LATEST_SNAPSHOT_VIEW):
+        found, _ = read_view_index(db, url, LATEST_SNAPSHOT_VIEW)
+        if not found:
             return True, "it has no index"
         stale: Optional[spack.spec.Spec] = next(
             (spec for spec in listed_specs(db) if not survives_prune(spec)), None
@@ -385,7 +383,7 @@ if __name__ == "__main__":
         for view, hashes in view_hashes.items():
             count = sum(1 for m in manifests if manifest_hash(m) in hashes)
             with temporary_database() as db:
-                carried = carry_over_view_entries(
+                carried, _ = carry_over_view_entries(
                     db,
                     url,
                     view,
@@ -404,11 +402,21 @@ if __name__ == "__main__":
             add_specs_from_mirror(fetched, manifests, read_fn, needed)
             for view, hashes in view_hashes.items():
                 tty.info(f"Updating view index {view}...")
-                with temporary_database() as db:
-                    add_specs_from_db(db, fetched, hashes)
-                    # Read the current index as late as possible, right before the write
-                    carried = carry_over_view_entries(db, url, view, pushed_during_run_and_kept)
-                    bindist._push_index(db, str(db.database_directory), url, view)
+                for attempt in range(1, WRITE_ATTEMPTS + 1):
+                    with temporary_database() as db:
+                        add_specs_from_db(db, fetched, hashes)
+                        # Read the current index right before the write, and write only if
+                        # CI hasn't changed it since
+                        carried, etag = carry_over_view_entries(
+                            db, url, view, pushed_during_run_and_kept
+                        )
+                        try:
+                            push_view_index(db, url, view, if_match=etag)
+                            break
+                        except Exception as e:
+                            if not web_util.is_precondition_error(e) or attempt == WRITE_ATTEMPTS:
+                                raise
+                    tty.info(f"View index {view} changed while updating it; retrying")
                 tty.info(f"Updating view index {view}... done! ({carried} entries carried over)")
 
     # Empty the view indices that should no longer reference specs in the mirror
@@ -448,5 +456,5 @@ if __name__ == "__main__":
 
         tty.info(f"Emptying view index {view} ({reason})...")
         with temporary_database() as db:
-            bindist._push_index(db, str(db.database_directory), url, view)
+            push_view_index(db, url, view)
         tty.info(f"Emptying view index {view} ({reason})... done!")
