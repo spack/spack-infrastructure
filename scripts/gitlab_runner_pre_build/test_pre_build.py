@@ -1,9 +1,22 @@
+import base64
+import json
+import os
+import pathlib
+import subprocess
+import sys
 import time
 import urllib.parse, urllib.error
 import pytest
 from pytest_lazyfixture import lazy_fixture
 
-from .pre_build import _gitlab_token_to_credentials, _durable_assume_role_request
+from .pre_build import (
+    _gitlab_token_to_credentials,
+    _durable_assume_role_request,
+    _token_to_sts_request,
+    _default_duration,
+)
+
+PRE_BUILD = pathlib.Path(__file__).resolve().parent / "pre_build.py"
 
 
 class MockResponse:
@@ -62,6 +75,72 @@ def invalid_audience_jwt():
     return "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwcm9qZWN0X3BhdGg6c3BhY2svc3BhY2s6cmVmX3R5cGU6YnJhbmNoOnJlZjpkZXZlbG9wIiwiYXVkIjoidW5rbm93bl9hdWRpZW5jZSIsImlhdCI6MTUxNjIzOTAyMiwiaXNzIjoiaHR0cHM6Ly9naXRsYWIuc3BhY2suaW8ifQ.HBlbJhNbEqOmiBWwcelFDElcSy_--ioxttS9HjufL58"
 
 
+@pytest.mark.parametrize(
+    "duration, expected",
+    [(None, 43200), ("", 43200), ("3600", 3600), ("900", 900), ("43200", 43200)],
+)
+def test_credentials_duration(duration, expected, monkeypatch):
+    monkeypatch.setenv("PROTECTED_BINARY_MIRROR_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
+    monkeypatch.setenv("CI_JOB_ID", "11274")
+    monkeypatch.setenv("CI_COMMIT_SHORT_SHA", "486b4e605")
+    if duration is None:
+        monkeypatch.delenv("SPACK_CI_CREDENTIALS_DURATION", raising=False)
+    else:
+        monkeypatch.setenv("SPACK_CI_CREDENTIALS_DURATION", duration)
+
+    request = _token_to_sts_request("jwt", {"aud": "protected_binary_mirror"})
+
+    assert request["DurationSeconds"] == expected
+
+
+@pytest.mark.parametrize("duration, expected", [(None, 3600), ("7200", 7200)])
+def test_deferred_duration(duration, expected, monkeypatch):
+    monkeypatch.setenv("PROTECTED_BINARY_MIRROR_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
+    monkeypatch.setenv("CI_JOB_ID", "11274")
+    monkeypatch.setenv("CI_COMMIT_SHORT_SHA", "486b4e605")
+    if duration is None:
+        monkeypatch.delenv("SPACK_CI_CREDENTIALS_DURATION", raising=False)
+    else:
+        monkeypatch.setenv("SPACK_CI_CREDENTIALS_DURATION", duration)
+
+    request = _token_to_sts_request("jwt", {"aud": "protected_binary_mirror"}, 3600)
+
+    assert request["DurationSeconds"] == expected
+
+
+@pytest.mark.parametrize("duration", ["899", "43201", "one hour"])
+def test_credentials_duration_invalid(duration, monkeypatch):
+    monkeypatch.setenv("PROTECTED_BINARY_MIRROR_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
+    monkeypatch.setenv("CI_JOB_ID", "11274")
+    monkeypatch.setenv("CI_COMMIT_SHORT_SHA", "486b4e605")
+    monkeypatch.setenv("SPACK_CI_CREDENTIALS_DURATION", duration)
+
+    with pytest.raises(ValueError):
+        _token_to_sts_request("jwt", {"aud": "protected_binary_mirror"})
+
+
+def _make_jwt(payload):
+    # JWTs use unpadded URL-safe base64; the signature isn't checked here
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    return f"header.{encoded}.signature"
+
+
+def test_gitlab_token_expired():
+    jwt = _make_jwt({"aud": "protected_binary_mirror", "exp": int(time.time()) - 60})
+
+    with pytest.raises(ValueError, match="expired"):
+        _gitlab_token_to_credentials(jwt)
+
+
+def test_gitlab_token_urlsafe_payload():
+    jwt = _make_jwt({"sub": "project_path:spack/spack:ref_type:branch:ref:pr-1>?", "aud": "x"})
+    assert "-" in jwt or "_" in jwt
+
+    # decoding succeeds, so the audience check is what rejects it
+    with pytest.raises(ValueError, match="Unknown audience"):
+        _gitlab_token_to_credentials(jwt)
+
+
 def test_gitlab_token_requires_valid_audience(invalid_audience_jwt):
     with pytest.raises(ValueError):
         _gitlab_token_to_credentials(invalid_audience_jwt)
@@ -94,6 +173,7 @@ def test_gitlab_token_to_credentials(jwt, access_type, expected_role_arn, mocker
             "PR_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::pr-binary-mirror",
             "CI_JOB_ID": "11274",
             "CI_COMMIT_SHORT_SHA": "486b4e605",
+            "CI_PROJECT_NAME": "spack",
             "CI_COMMIT_REF_NAME": "refs/heads/feature",
         },
     )
@@ -159,3 +239,48 @@ def test_assume_role_request_doesnt_retry_true_errors(mocker):
         _durable_assume_role_request({})
 
     assert sleep.call_count == 0
+
+
+def _run_pre_build(env, *args):
+    return subprocess.run(
+        [sys.executable, "-I", str(PRE_BUILD), *args],
+        env={"PATH": os.environ.get("PATH", ""), **env},
+        capture_output=True,
+        text=True,
+    )
+
+
+# expired tokens fail before any network call, showing whether credentials were attempted
+EXPIRED = _make_jwt({"aud": "protected_binary_mirror", "exp": int(time.time()) - 60})
+
+
+@pytest.mark.parametrize("value, expected", [("1", 3600), ("", 43200), (None, 43200)])
+def test_default_duration(value, expected, monkeypatch):
+    if value is None:
+        monkeypatch.delenv("SPACK_CI_DEFER_CREDENTIALS", raising=False)
+    else:
+        monkeypatch.setenv("SPACK_CI_DEFER_CREDENTIALS", value)
+    assert _default_duration() == expected
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes"])
+def test_deferred_skips_credentials(value):
+    result = _run_pre_build({"GITLAB_OIDC_TOKEN": EXPIRED, "SPACK_CI_DEFER_CREDENTIALS": value})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert "skipping credentials" in result.stderr
+
+
+def test_no_defer_gets_credentials_when_deferred():
+    result = _run_pre_build(
+        {"GITLAB_OIDC_TOKEN": EXPIRED, "SPACK_CI_DEFER_CREDENTIALS": "1"}, "--no-defer"
+    )
+    assert result.returncode != 0
+    assert "expired" in result.stderr
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no"])
+def test_not_deferred_gets_credentials(value):
+    result = _run_pre_build({"GITLAB_OIDC_TOKEN": EXPIRED, "SPACK_CI_DEFER_CREDENTIALS": value})
+    assert result.returncode != 0
+    assert "expired" in result.stderr

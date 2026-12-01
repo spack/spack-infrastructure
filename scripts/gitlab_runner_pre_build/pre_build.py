@@ -5,14 +5,40 @@ sourced by the gitlab runner in its pre_build configuration option.
 
 In the case of a PR build, the temporary credentials are scoped down to only allow access to the
 S3 bucket prefix for the relevant PR.
+
+A job that sets SPACK_CI_DEFER_CREDENTIALS to 1, true or yes gets no credentials from the runner's pre_build step,
+so its build never sees them. It runs this script with --no-defer once the build is done
+(e.g. in after_script) to get short-lived credentials for pushing.
 """
 import os, sys, json, base64, time
 import urllib.request, urllib.parse, urllib.error
 
 TEMPORARY_CREDENTIALS_DURATION = 3600 * 12  # 12 hours, max allowed by AWS
+MIN_CREDENTIALS_DURATION = 900  # min allowed by AWS
+DEFERRED_CREDENTIALS_DURATION = 3600  # enough to push a build's binaries
 
 
-def _token_to_sts_request(raw_jwt, decoded_jwt):
+def _credentials_duration(default=TEMPORARY_CREDENTIALS_DURATION):
+    # an empty variable means unset
+    duration = int(os.environ.get("SPACK_CI_CREDENTIALS_DURATION") or default)
+    # STS answers a bad duration with HTTP 400, which would be retried; fail fast instead
+    if not MIN_CREDENTIALS_DURATION <= duration <= TEMPORARY_CREDENTIALS_DURATION:
+        raise ValueError(
+            f"SPACK_CI_CREDENTIALS_DURATION must be between {MIN_CREDENTIALS_DURATION} "
+            f"and {TEMPORARY_CREDENTIALS_DURATION} seconds, got {duration}"
+        )
+    return duration
+
+
+def _deferred():
+    return os.environ.get("SPACK_CI_DEFER_CREDENTIALS", "").strip().lower() in ("1", "true", "yes")
+
+
+def _default_duration():
+    return DEFERRED_CREDENTIALS_DURATION if _deferred() else TEMPORARY_CREDENTIALS_DURATION
+
+
+def _token_to_sts_request(raw_jwt, decoded_jwt, default_duration=TEMPORARY_CREDENTIALS_DURATION):
     if decoded_jwt["aud"] not in ["pr_binary_mirror", "protected_binary_mirror"]:
         raise ValueError(f"Unknown audience '{decoded_jwt['aud']}' set on OIDC token.")
 
@@ -26,7 +52,7 @@ def _token_to_sts_request(raw_jwt, decoded_jwt):
             f'GitLabRunner-{os.environ["CI_JOB_ID"]}-{os.environ["CI_COMMIT_SHORT_SHA"]}'
         ),
         "WebIdentityToken": raw_jwt,
-        "DurationSeconds": TEMPORARY_CREDENTIALS_DURATION,
+        "DurationSeconds": _credentials_duration(default_duration),
     }
 
     # if this is a PR build, narrow down the permissions to only allow access to the PR build prefix
@@ -101,12 +127,18 @@ def _durable_assume_role_request(assume_role_kwargs):
     raise Exception(f"Failed to assume role after {max_attempts} attempts")
 
 
-def _gitlab_token_to_credentials(gitlab_token):
+def _gitlab_token_to_credentials(gitlab_token, default_duration=TEMPORARY_CREDENTIALS_DURATION):
     token = gitlab_token.split(".")[1]
     token += "=" * ((4 - len(token) % 4) % 4)
-    token = json.loads(base64.b64decode(token))
+    token = json.loads(base64.urlsafe_b64decode(token))
 
-    assume_role_kwargs = _token_to_sts_request(gitlab_token, token)
+    # STS rejects an expired token with HTTP 400, which would be retried; fail fast instead
+    if "exp" in token and token["exp"] <= time.time():
+        raise ValueError(
+            f"GITLAB_OIDC_TOKEN expired at {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(token['exp']))}"
+        )
+
+    assume_role_kwargs = _token_to_sts_request(gitlab_token, token, default_duration)
 
     print(
         f"Assuming role {assume_role_kwargs['RoleArn']} with session name {assume_role_kwargs['RoleSessionName']}... ",
@@ -122,11 +154,18 @@ def _gitlab_token_to_credentials(gitlab_token):
 
 
 if __name__ == "__main__":
+    no_defer = "--no-defer" in sys.argv[1:]
+    if _deferred() and not no_defer:
+        print("SPACK_CI_DEFER_CREDENTIALS is set, skipping credentials", file=sys.stderr)
+        sys.exit(0)
+
     if not os.environ.get("GITLAB_OIDC_TOKEN"):
         print("GITLAB_OIDC_TOKEN not in the environment", file=sys.stderr)
         sys.exit(0)  # this isn't an error yet.
 
-    response = _gitlab_token_to_credentials(os.environ["GITLAB_OIDC_TOKEN"])
+    response = _gitlab_token_to_credentials(
+        os.environ["GITLAB_OIDC_TOKEN"], _default_duration()
+    )
 
     set_env_cmd = "export "
     if sys.platform == "win32":
