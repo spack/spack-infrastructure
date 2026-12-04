@@ -11,7 +11,7 @@ module "spack_aws_k8s" {
   analytics_db_instance_class = "db.t4g.xlarge"
 
   gitlab_db_instance_class    = "db.m7g.4xlarge"
-  gitlab_redis_instance_class = "cache.m6g.xlarge"
+  gitlab_redis_instance_class = "cache.m6g.large"
 
   cdash_db_instance_class = "db.m6g.large"
 }
