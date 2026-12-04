@@ -3,6 +3,10 @@ resource "aws_elasticache_subnet_group" "gitlab" {
   subnet_ids = concat(module.vpc.private_subnets, module.vpc.public_subnets)
 }
 
+locals {
+  gitlab_redis_azs = slice(local.azs, 0, 2)
+}
+
 resource "aws_elasticache_replication_group" "gitlab" {
   replication_group_id = "spack-gitlab${local.suffix}"
   description          = "Managed by Terraform. Redis instance for GitLab."
@@ -18,9 +22,10 @@ resource "aws_elasticache_replication_group" "gitlab" {
   automatic_failover_enabled = true
   multi_az_enabled           = true
 
-  # Ensure there's a cache cluster in each AZ
-  preferred_cache_cluster_azs = local.azs
-  num_cache_clusters          = length(local.azs)
+  # Primary plus one standby in another AZ; GitLab only uses the primary.
+  # AZs apply only at creation, so check placement after changing the count.
+  preferred_cache_cluster_azs = local.gitlab_redis_azs
+  num_cache_clusters          = length(local.gitlab_redis_azs)
 
   # Allow EKS nodes to access redis
   security_group_ids = [module.eks.node_security_group_id]
