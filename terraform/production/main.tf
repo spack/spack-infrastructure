@@ -13,6 +13,10 @@ module "spack_aws_k8s" {
   gitlab_db_instance_class    = "db.m7g.4xlarge"
   gitlab_redis_instance_class = "cache.m6g.large"
 
+  # Between baseline and the 2026-11-20 upgrade peak (~29k IOPS, 1,000 MiB/s); raise before big upgrades
+  gitlab_db_iops               = 16000
+  gitlab_db_storage_throughput = 750
+
   cdash_db_instance_class = "db.m6g.large"
 }
 
