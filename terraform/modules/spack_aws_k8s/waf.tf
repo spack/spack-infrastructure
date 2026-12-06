@@ -24,13 +24,18 @@ resource "aws_wafv2_web_acl" "gateway" {
     allow {}
   }
 
-  # Allow requests originating from inside the cluster VPC
+  # Count and label requests from the cluster VPC's NAT IPs; later rules still apply
   rule {
     name     = "AllowVpcNatIps"
     priority = 0
 
     action {
       count {}
+    }
+
+    # Lets the logging filter drop this high-volume traffic
+    rule_label {
+      name = local.waf_labels.vpc_nat
     }
 
     statement {
@@ -46,13 +51,18 @@ resource "aws_wafv2_web_acl" "gateway" {
     }
   }
 
-  # Allow requests from trusted IP ranges
+  # Count and label requests from trusted IP ranges; later rules still apply
   rule {
     name     = "AllowTrustedIps"
     priority = 1
 
     action {
       count {}
+    }
+
+    # Lets the logging filter drop this high-volume traffic
+    rule_label {
+      name = local.waf_labels.trusted
     }
 
     statement {
@@ -454,7 +464,57 @@ resource "aws_cloudwatch_log_resource_policy" "gateway_waf" {
   })
 }
 
+locals {
+  # Labels added by the gateway web ACL's own rules; the logging filter needs
+  # them fully qualified
+  waf_labels = {
+    vpc_nat = "spack:vpc-nat-ip"
+    trusted = "spack:trusted-ip"
+  }
+  waf_label_prefix = "awswaf:${data.aws_caller_identity.current.account_id}:webacl:${aws_wafv2_web_acl.gateway.name}"
+}
+
 resource "aws_wafv2_web_acl_logging_configuration" "gateway" {
   resource_arn            = aws_wafv2_web_acl.gateway.arn
   log_destination_configs = [aws_cloudwatch_log_group.gateway_waf.arn]
+
+  # Drop allowed traffic from our own NAT and trusted IPs, the bulk of the
+  # log volume. Blocked or challenged requests from them are still logged, but
+  # count-mode managed rule matches on them are not: check per-rule metrics and
+  # sampled requests before switching a managed rule group to block.
+  logging_filter {
+    default_behavior = "KEEP"
+
+    filter {
+      behavior    = "DROP"
+      requirement = "MEETS_ALL"
+
+      condition {
+        action_condition {
+          action = "ALLOW"
+        }
+      }
+      condition {
+        label_name_condition {
+          label_name = "${local.waf_label_prefix}:${local.waf_labels.vpc_nat}"
+        }
+      }
+    }
+
+    filter {
+      behavior    = "DROP"
+      requirement = "MEETS_ALL"
+
+      condition {
+        action_condition {
+          action = "ALLOW"
+        }
+      }
+      condition {
+        label_name_condition {
+          label_name = "${local.waf_label_prefix}:${local.waf_labels.trusted}"
+        }
+      }
+    }
+  }
 }
