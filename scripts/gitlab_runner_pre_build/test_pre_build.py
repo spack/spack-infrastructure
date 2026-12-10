@@ -5,7 +5,8 @@ import pathlib
 import subprocess
 import sys
 import time
-import urllib.parse, urllib.error
+import urllib.parse
+import urllib.error
 import pytest
 from pytest_lazyfixture import lazy_fixture
 
@@ -17,6 +18,81 @@ from .pre_build import (
 )
 
 PRE_BUILD = pathlib.Path(__file__).resolve().parent / "pre_build.py"
+
+
+@pytest.fixture()
+def ci_rebuild_env(mocker):
+    mocker.patch(
+        "os.environ",
+        {
+            "PR_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/PRBinaryMirrorRole",
+            "PROTECTED_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
+            "PR_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::pr-binary-mirror",
+            "PROTECTED_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::protected-binary-mirror",
+            "CI_JOB_NAME": "Build Spec pkg@1.8.3 /5vs72jukadmkatqdmh5adspx4kvf7jnp Spack Stack Name",
+            "CI_JOB_ID": "11274",
+            "CI_COMMIT_SHORT_SHA": "486b4e605",
+            "CI_PROJECT_NAME": "spack",
+            "CI_COMMIT_REF_NAME": "some_feature",
+            "SPACK_JOB_SPEC_PKG_NAME": "pkg",
+            "SPACK_JOB_SPEC_PKG_VERSION": "1.1.1",
+            "SPACK_JOB_SPEC_DAG_HASH": "5vs72jukadmkatqdmh5adspx4kvf7jnp",
+        },
+    )
+
+
+@pytest.fixture()
+def ci_reindex_env(mocker):
+    mocker.patch(
+        "os.environ",
+        {
+            "PR_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/PRBinaryMirrorRole",
+            "PROTECTED_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
+            "PR_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::pr-binary-mirror",
+            "PROTECTED_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::protected-binary-mirror",
+            "CI_JOB_NAME": "rebuild-index",
+            "CI_JOB_ID": "11274",
+            "CI_COMMIT_SHORT_SHA": "486b4e605",
+            "CI_PROJECT_NAME": "spack",
+            "CI_COMMIT_REF_NAME": "some_feature",
+        },
+    )
+
+
+@pytest.fixture()
+def ci_generate_env(mocker):
+    mocker.patch(
+        "os.environ",
+        {
+            "PR_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/PRBinaryMirrorRole",
+            "PROTECTED_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
+            "PR_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::pr-binary-mirror",
+            "PROTECTED_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::protected-binary-mirror",
+            "CI_JOB_NAME": "stack-generate",
+            "CI_JOB_ID": "11274",
+            "CI_COMMIT_SHORT_SHA": "486b4e605",
+            "CI_PROJECT_NAME": "spack",
+            "CI_COMMIT_REF_NAME": "some_feature",
+        },
+    )
+
+
+@pytest.fixture()
+def ci_sign_env(mocker):
+    mocker.patch(
+        "os.environ",
+        {
+            "PR_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/PRBinaryMirrorRole",
+            "PROTECTED_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
+            "PR_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::pr-binary-mirror",
+            "PROTECTED_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::protected-binary-mirror",
+            "CI_JOB_NAME": "sign-pkgs",
+            "CI_JOB_ID": "11274",
+            "CI_COMMIT_SHORT_SHA": "486b4e605",
+            "CI_PROJECT_NAME": "spack",
+            "CI_COMMIT_REF_NAME": "some_feature",
+        },
+    )
 
 
 class MockResponse:
@@ -38,79 +114,91 @@ class MockResponse:
 
 @pytest.fixture
 def pr_jwt():
-    """
-    {
-        "sub": "project_path:spack/spack:ref_type:branch:ref:pr1234",
-        "aud": "pr_binary_mirror",
-        "iat": 1516239022,
-        "iss": "https://gitlab.spack.io"
-    }
-    """
-    return "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwcm9qZWN0X3BhdGg6c3BhY2svc3BhY2s6cmVmX3R5cGU6YnJhbmNoOnJlZjpwcjEyMzQiLCJhdWQiOiJwcl9iaW5hcnlfbWlycm9yIiwiaWF0IjoxNTE2MjM5MDIyLCJpc3MiOiJodHRwczovL2dpdGxhYi5zcGFjay5pbyJ9.aFCczPa5OOvuH6ka9fjFTffIMvasIoO2viYRK0QYEpOWB00HoATu3bjJSuwlNwYyHFklyCne1n5HeHIytmPuOmqbA6mncQaalUlC94c7uLKRQzCBF7XzzZBwE3Ki6ovhT4geTS_MIJeWqxUAv8yp3RBFPLh0kNxWhdzo39w7ZVKNOSHHWkeAbAqt9dtHw3HycwXeq53Zs2Tv7KkhRjOX47DqYM2cIKpoRK_Du5t7TGQuaXGKqjARQhu71OFlcR4qIPuPIc7UtfDJ7DMCl3bXVR2xDjypQ1sxdh1--vLb90xBvQ9fBSUxv5h5ptdrc0qO2TGoJKGJ5eTnjPI_2S4HGQ"
+    return _make_jwt(
+        {
+            "project_path": "spack/packages",
+            "namespace_path": "spack",
+            "ref": "some_feature",
+            "sub": "project_path:spack/packages:ref_type:branch:ref:pr1234",
+            "aud": "pr_binary_mirror",
+            "iat": 1516239022,
+            "iss": "https://gitlab.spack.io",
+        }
+    )
 
 
 @pytest.fixture
 def protected_jwt():
-    """
-    {
-        "sub": "project_path:spack/spack:ref_type:branch:ref:develop",
-        "aud": "protected_binary_mirror",
-        "iat": 1516239022,
-        "iss": "https://gitlab.spack.io"
-    }
-    """
-    return "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwcm9qZWN0X3BhdGg6c3BhY2svc3BhY2s6cmVmX3R5cGU6YnJhbmNoOnJlZjpkZXZlbG9wIiwiYXVkIjoicHJvdGVjdGVkX2JpbmFyeV9taXJyb3IiLCJpYXQiOjE1MTYyMzkwMjIsImlzcyI6Imh0dHBzOi8vZ2l0bGFiLnNwYWNrLmlvIn0.Vhu-Y43sP30dpopO_zrphbmAfss5Ap_qD3nlGGZ0vOLynbAb1GUeloLd08tQSxgoO4CY89SZwtA8UHyBEIeVMfTlPNt-GIZCYVb1JeiZ2212GWosAYlYicwEKGV4ngkqU7AwFMkm4l4AT7UkZbSOGGTBQ1sF2v9-Bnuq3_Ub0kN3Ak0sEUatXoQoIK9oC3sjgTqfqqY7AnZMxwvq8-QV7wHkdhguO58apFJmBXkY_eQgXbLhj_qe3nzaEyDBFey_G21aufBpvOZiz6ZjkHSAsDmnTIBxO6d2NpnpU-6G9F4LxRIZ5GEXIg5bntEP6nubbzw9MM9jtynX1oHSrVNxPg"
+    return _make_jwt(
+        {
+            "project_path": "spack/packages",
+            "namespace_path": "spack",
+            "ref": "some_feature",
+            "sub": "project_path:spack/packages:ref_type:branch:ref:develop",
+            "aud": "protected_binary_mirror",
+            "iat": 1516239022,
+            "iss": "https://gitlab.spack.io",
+        }
+    )
 
 
 @pytest.fixture
 def invalid_audience_jwt():
-    """
-    {
-        "sub": "project_path:spack/spack:ref_type:branch:ref:develop",
-        "aud": "unknown_audience",
-        "iat": 1516239022,
-        "iss": "https://gitlab.spack.io"
-    }
-    """
-    return "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwcm9qZWN0X3BhdGg6c3BhY2svc3BhY2s6cmVmX3R5cGU6YnJhbmNoOnJlZjpkZXZlbG9wIiwiYXVkIjoidW5rbm93bl9hdWRpZW5jZSIsImlhdCI6MTUxNjIzOTAyMiwiaXNzIjoiaHR0cHM6Ly9naXRsYWIuc3BhY2suaW8ifQ.HBlbJhNbEqOmiBWwcelFDElcSy_--ioxttS9HjufL58"
+    return _make_jwt(
+        {
+            "project_path": "spack/packages",
+            "namespace_path": "spack",
+            "ref": "some_feature",
+            "sub": "project_path:spack/packages:ref_type:branch:ref:develop",
+            "aud": "unknown_audience",
+            "iat": 1516239022,
+            "iss": "https://gitlab.spack.io",
+        }
+    )
 
 
 @pytest.mark.parametrize(
     "duration, expected",
     [(None, 43200), ("", 43200), ("3600", 3600), ("900", 900), ("43200", 43200)],
 )
-def test_credentials_duration(duration, expected, monkeypatch):
-    monkeypatch.setenv("PROTECTED_BINARY_MIRROR_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
-    monkeypatch.setenv("CI_JOB_ID", "11274")
-    monkeypatch.setenv("CI_COMMIT_SHORT_SHA", "486b4e605")
+def test_credentials_duration(
+    duration, expected, monkeypatch, ci_rebuild_env, protected_jwt
+):
     if duration is None:
         monkeypatch.delenv("SPACK_CI_CREDENTIALS_DURATION", raising=False)
     else:
         monkeypatch.setenv("SPACK_CI_CREDENTIALS_DURATION", duration)
 
-    request = _token_to_sts_request("jwt", {"aud": "protected_binary_mirror"})
+    token = protected_jwt.split(".")[1]
+    token += "=" * ((4 - len(token) % 4) % 4)
+    token = json.loads(base64.urlsafe_b64decode(token))
+    request = _token_to_sts_request(protected_jwt, token)
 
     assert request["DurationSeconds"] == expected
 
 
 @pytest.mark.parametrize("duration, expected", [(None, 3600), ("7200", 7200)])
-def test_deferred_duration(duration, expected, monkeypatch):
-    monkeypatch.setenv("PROTECTED_BINARY_MIRROR_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
-    monkeypatch.setenv("CI_JOB_ID", "11274")
-    monkeypatch.setenv("CI_COMMIT_SHORT_SHA", "486b4e605")
+def test_deferred_duration(
+    duration, expected, monkeypatch, ci_rebuild_env, protected_jwt
+):
     if duration is None:
         monkeypatch.delenv("SPACK_CI_CREDENTIALS_DURATION", raising=False)
     else:
         monkeypatch.setenv("SPACK_CI_CREDENTIALS_DURATION", duration)
 
-    request = _token_to_sts_request("jwt", {"aud": "protected_binary_mirror"}, 3600)
+    token = protected_jwt.split(".")[1]
+    token += "=" * ((4 - len(token) % 4) % 4)
+    token = json.loads(base64.urlsafe_b64decode(token))
+    request = _token_to_sts_request(protected_jwt, token, 3600)
 
     assert request["DurationSeconds"] == expected
 
 
 @pytest.mark.parametrize("duration", ["899", "43201", "one hour"])
 def test_credentials_duration_invalid(duration, monkeypatch):
-    monkeypatch.setenv("PROTECTED_BINARY_MIRROR_ROLE_ARN", "arn:aws:iam::123456789012:role/R")
+    monkeypatch.setenv(
+        "PROTECTED_BINARY_MIRROR_ROLE_ARN", "arn:aws:iam::123456789012:role/R"
+    )
     monkeypatch.setenv("CI_JOB_ID", "11274")
     monkeypatch.setenv("CI_COMMIT_SHORT_SHA", "486b4e605")
     monkeypatch.setenv("SPACK_CI_CREDENTIALS_DURATION", duration)
@@ -121,7 +209,9 @@ def test_credentials_duration_invalid(duration, monkeypatch):
 
 def _make_jwt(payload):
     # JWTs use unpadded URL-safe base64; the signature isn't checked here
-    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    encoded = (
+        base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    )
     return f"header.{encoded}.signature"
 
 
@@ -133,7 +223,9 @@ def test_gitlab_token_expired():
 
 
 def test_gitlab_token_urlsafe_payload():
-    jwt = _make_jwt({"sub": "project_path:spack/spack:ref_type:branch:ref:pr-1>?", "aud": "x"})
+    jwt = _make_jwt(
+        {"sub": "project_path:spack/packages:ref_type:branch:ref:pr-1>?", "aud": "x"}
+    )
     assert "-" in jwt or "_" in jwt
 
     # decoding succeeds, so the audience check is what rejects it
@@ -161,38 +253,179 @@ def test_gitlab_token_requires_valid_audience(invalid_audience_jwt):
         ),
     ],
 )
-def test_gitlab_token_to_credentials(jwt, access_type, expected_role_arn, mocker):
+def test_gitlab_token_to_build_credentials_rebuild(
+    jwt, access_type, expected_role_arn, ci_rebuild_env, mocker
+):
     mocker.patch("urllib.request.urlopen", return_value=MockResponse(200))
     request = mocker.patch("urllib.request.Request")
-
-    mocker.patch(
-        "os.environ",
-        {
-            "PR_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/PRBinaryMirrorRole",
-            "PROTECTED_BINARY_MIRROR_ROLE_ARN": "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
-            "PR_BINARY_MIRROR_BUCKET_ARN": "arn:aws:s3:::pr-binary-mirror",
-            "CI_JOB_ID": "11274",
-            "CI_COMMIT_SHORT_SHA": "486b4e605",
-            "CI_PROJECT_NAME": "spack",
-            "CI_COMMIT_REF_NAME": "refs/heads/feature",
-        },
-    )
 
     _gitlab_token_to_credentials(jwt)
 
     assert request.call_count == 1
     qs = urllib.parse.parse_qs(request.call_args_list[0].args[0].split("?")[1])
     assert qs["RoleArn"][0] == expected_role_arn
-    if access_type == "pr":
-        assert "Policy" in qs
+    assert "Policy" in qs
+
+    bucket_prefix = os.environ[f"{access_type.upper()}_BINARY_MIRROR_BUCKET_ARN"]
+    mirror_prefix = "packages/some_feature" if access_type == "pr" else "some_feature"
+    for policy in json.loads(qs["Policy"][0])["Statement"]:
+        if "s3:PutObject" in policy["Action"]:
+            assert len(policy["Resource"]) == 4
+            for resource in policy["Resource"]:
+                assert resource.startswith(bucket_prefix)
+                assert "index.manifest.json" not in resource
+            assert any(
+                resource.endswith(
+                    "pkg-1.1.1-5vs72jukadmkatqdmh5adspx4kvf7jnp.spec.manifest.json"
+                )
+                for resource in policy["Resource"]
+            ), ", ".join(policy["Resource"])
+        elif "s3:Get*" in policy["Action"]:
+            assert all(action in ("s3:Get*", "s3:List*") for action in policy["Action"])
+        elif policy["Action"] == "s3:ListBucket":
+            for resource in policy["Condition"]["StringLike"]["s3:prefix"]:
+                assert resource.startswith(mirror_prefix)
+        else:
+            assert False, "Unexpected policy"
+
 
 @pytest.mark.parametrize(
-        ('flaky_exception'),
-        [
-            urllib.error.HTTPError("someurl", 400, "Internal Server Error", None, None),
-            urllib.error.URLError("a timeout"),
-        ],
-        ids=["HTTPError", "URLError"]
+    "jwt, access_type, expected_role_arn",
+    [
+        (
+            lazy_fixture("pr_jwt"),
+            "pr",
+            "arn:aws:iam::123456789012:role/PRBinaryMirrorRole",
+        ),
+        (
+            lazy_fixture("protected_jwt"),
+            "protected",
+            "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
+        ),
+    ],
+)
+def test_gitlab_token_to_build_credentials_reindex(
+    jwt, access_type, expected_role_arn, ci_reindex_env, mocker
+):
+    mocker.patch("urllib.request.urlopen", return_value=MockResponse(200))
+    request = mocker.patch("urllib.request.Request")
+
+    _gitlab_token_to_credentials(jwt)
+
+    assert request.call_count == 1
+    qs = urllib.parse.parse_qs(request.call_args_list[0].args[0].split("?")[1])
+    assert qs["RoleArn"][0] == expected_role_arn
+    assert "Policy" in qs
+
+    bucket_prefix = os.environ[f"{access_type.upper()}_BINARY_MIRROR_BUCKET_ARN"]
+    mirror_prefix = "packages/some_feature" if access_type == "pr" else "some_feature"
+    for policy in json.loads(qs["Policy"][0])["Statement"]:
+        if "s3:PutObject" in policy["Action"]:
+            assert len(policy["Resource"]) == 4
+            for resource in policy["Resource"]:
+                assert resource.startswith(bucket_prefix)
+            assert any(
+                resource.endswith("index.manifest.json")
+                for resource in policy["Resource"]
+            )
+        elif "s3:Get*" in policy["Action"]:
+            assert all(action in ("s3:Get*", "s3:List*") for action in policy["Action"])
+        elif policy["Action"] == "s3:ListBucket":
+            for resource in policy["Condition"]["StringLike"]["s3:prefix"]:
+                assert resource.startswith(mirror_prefix)
+        else:
+            assert False, "Unexpected policy"
+
+
+@pytest.mark.parametrize(
+    "jwt, access_type, expected_role_arn",
+    [
+        (
+            lazy_fixture("pr_jwt"),
+            "pr",
+            "arn:aws:iam::123456789012:role/PRBinaryMirrorRole",
+        ),
+        (
+            lazy_fixture("protected_jwt"),
+            "protected",
+            "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
+        ),
+    ],
+)
+def test_gitlab_token_to_build_credentials_generate(
+    jwt, access_type, expected_role_arn, ci_generate_env, mocker
+):
+    mocker.patch("urllib.request.urlopen", return_value=MockResponse(200))
+    request = mocker.patch("urllib.request.Request")
+
+    _gitlab_token_to_credentials(jwt)
+
+    assert request.call_count == 1
+    qs = urllib.parse.parse_qs(request.call_args_list[0].args[0].split("?")[1])
+    assert qs["RoleArn"][0] == expected_role_arn
+    assert "Policy" in qs
+
+    bucket_prefix = os.environ[f"{access_type.upper()}_BINARY_MIRROR_BUCKET_ARN"]
+    mirror_prefix = "packages/some_feature" if access_type == "pr" else "some_feature"
+    for policy in json.loads(qs["Policy"][0])["Statement"]:
+        if "s3:PutObject" in policy["Action"]:
+            assert len(policy["Resource"]) == 3
+            for resource in policy["Resource"]:
+                assert resource.startswith(bucket_prefix)
+        elif "s3:Get*" in policy["Action"]:
+            assert all(action in ("s3:Get*", "s3:List*") for action in policy["Action"])
+        elif policy["Action"] == "s3:ListBucket":
+            for resource in policy["Condition"]["StringLike"]["s3:prefix"]:
+                assert resource.startswith(mirror_prefix)
+        else:
+            assert False, "Unexpected policy"
+
+
+@pytest.mark.parametrize(
+    "jwt, access_type, expected_role_arn",
+    [
+        (
+            lazy_fixture("protected_jwt"),
+            "protected",
+            "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole",
+        ),
+    ],
+)
+def test_gitlab_token_to_build_credentials_sign(
+    jwt, access_type, expected_role_arn, ci_sign_env, mocker
+):
+    mocker.patch("urllib.request.urlopen", return_value=MockResponse(200))
+    request = mocker.patch("urllib.request.Request")
+
+    _gitlab_token_to_credentials(jwt)
+
+    assert request.call_count == 1
+    qs = urllib.parse.parse_qs(request.call_args_list[0].args[0].split("?")[1])
+    assert qs["RoleArn"][0] == expected_role_arn
+    assert "Policy" in qs
+
+    bucket_arn = os.environ[f"{access_type.upper()}_BINARY_MIRROR_BUCKET_ARN"]
+    mirror_prefix = "packages/some_feature" if access_type == "pr" else "some_feature"
+    statements = json.loads(qs["Policy"][0])["Statement"]
+
+    write_statements = [s for s in statements if "s3:PutObject" in s["Action"]]
+    assert len(write_statements) == 1
+    # signing rewrites every spec manifest and pushes keys, but never touches the index
+    assert set(write_statements[0]["Resource"]) == {
+        f"{bucket_arn}/{mirror_prefix}/blobs/*",
+        f"{bucket_arn}/{mirror_prefix}/v3/layout.json",
+        f"{bucket_arn}/{mirror_prefix}/v3/manifests/key/*",
+        f"{bucket_arn}/{mirror_prefix}/v3/manifests/spec/*",
+    }
+
+
+@pytest.mark.parametrize(
+    ("flaky_exception"),
+    [
+        urllib.error.HTTPError("someurl", 400, "Internal Server Error", None, None),
+        urllib.error.URLError("a timeout"),
+    ],
+    ids=["HTTPError", "URLError"],
 )
 def test_assume_role_request_eventually_succeeds(mocker, flaky_exception):
     def flaky_urlopen(*args, **kwargs):
@@ -227,9 +460,7 @@ def test_assume_role_request_fails(mocker):
 
 def test_assume_role_request_doesnt_retry_true_errors(mocker):
     def failing_urlopen(*args, **kwargs):
-        raise urllib.error.HTTPError(
-            "someurl", 403, "Forbidden", None, None
-        )
+        raise urllib.error.HTTPError("someurl", 403, "Forbidden", None, None)
 
     mocker.patch("urllib.request.urlopen", side_effect=failing_urlopen)
     mocker.patch("urllib.request.Request")
@@ -265,7 +496,9 @@ def test_default_duration(value, expected, monkeypatch):
 
 @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes"])
 def test_deferred_skips_credentials(value):
-    result = _run_pre_build({"GITLAB_OIDC_TOKEN": EXPIRED, "SPACK_CI_DEFER_CREDENTIALS": value})
+    result = _run_pre_build(
+        {"GITLAB_OIDC_TOKEN": EXPIRED, "SPACK_CI_DEFER_CREDENTIALS": value}
+    )
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
     assert "skipping credentials" in result.stderr
@@ -281,6 +514,8 @@ def test_no_defer_gets_credentials_when_deferred():
 
 @pytest.mark.parametrize("value", ["", "0", "false", "no"])
 def test_not_deferred_gets_credentials(value):
-    result = _run_pre_build({"GITLAB_OIDC_TOKEN": EXPIRED, "SPACK_CI_DEFER_CREDENTIALS": value})
+    result = _run_pre_build(
+        {"GITLAB_OIDC_TOKEN": EXPIRED, "SPACK_CI_DEFER_CREDENTIALS": value}
+    )
     assert result.returncode != 0
     assert "expired" in result.stderr

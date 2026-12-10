@@ -3,19 +3,30 @@ This script is responsible for taking the GITLAB_OIDC_TOKEN from the environment
 exchanging it for temporary AWS credentials. These credentials are then printed to stdout to be
 sourced by the gitlab runner in its pre_build configuration option.
 
-In the case of a PR build, the temporary credentials are scoped down to only allow access to the
-S3 bucket prefix for the relevant PR.
+The temporary credentials are scoped down to only allow access to the S3 bucket prefixes and assets for the job.
 
 A job that sets SPACK_CI_DEFER_CREDENTIALS to 1, true or yes gets no credentials from the runner's pre_build step,
 so its build never sees them. It runs this script with --no-defer once the build is done
 (e.g. in after_script) to get short-lived credentials for pushing.
 """
-import os, sys, json, base64, time
-import urllib.request, urllib.parse, urllib.error
+
+import os
+import re
+import sys
+import json
+import base64
+import time
+import urllib.request
+import urllib.parse
+import urllib.error
 
 TEMPORARY_CREDENTIALS_DURATION = 3600 * 12  # 12 hours, max allowed by AWS
 MIN_CREDENTIALS_DURATION = 900  # min allowed by AWS
 DEFERRED_CREDENTIALS_DURATION = 3600  # enough to push a build's binaries
+
+VALID_NAME = re.compile(r"[a-z0-9][a-z0-9\-]*")
+VALID_VERSION = re.compile(r"[\w][\w\-\.=]*")
+VALID_HASH = re.compile(r"[a-z0-9]{32}")
 
 
 def _credentials_duration(default=TEMPORARY_CREDENTIALS_DURATION):
@@ -31,61 +42,127 @@ def _credentials_duration(default=TEMPORARY_CREDENTIALS_DURATION):
 
 
 def _deferred():
-    return os.environ.get("SPACK_CI_DEFER_CREDENTIALS", "").strip().lower() in ("1", "true", "yes")
+    return os.environ.get("SPACK_CI_DEFER_CREDENTIALS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
 
 
 def _default_duration():
-    return DEFERRED_CREDENTIALS_DURATION if _deferred() else TEMPORARY_CREDENTIALS_DURATION
+    return (
+        DEFERRED_CREDENTIALS_DURATION if _deferred() else TEMPORARY_CREDENTIALS_DURATION
+    )
 
 
-def _token_to_sts_request(raw_jwt, decoded_jwt, default_duration=TEMPORARY_CREDENTIALS_DURATION):
+def _token_to_sts_request(
+    raw_jwt, decoded_jwt, default_duration=TEMPORARY_CREDENTIALS_DURATION
+):
     if decoded_jwt["aud"] not in ["pr_binary_mirror", "protected_binary_mirror"]:
         raise ValueError(f"Unknown audience '{decoded_jwt['aud']}' set on OIDC token.")
 
+    arn_prefix = "PR" if decoded_jwt["aud"] == "pr_binary_mirror" else "PROTECTED"
+
+    role_arn = os.environ[f"{arn_prefix}_BINARY_MIRROR_ROLE_ARN"]
     assume_role_kwargs = {
-        "RoleArn": os.environ[
-            "PR_BINARY_MIRROR_ROLE_ARN"
-            if decoded_jwt["aud"] == "pr_binary_mirror"
-            else "PROTECTED_BINARY_MIRROR_ROLE_ARN"
-        ],
+        "RoleArn": role_arn,
         "RoleSessionName": (
-            f'GitLabRunner-{os.environ["CI_JOB_ID"]}-{os.environ["CI_COMMIT_SHORT_SHA"]}'
+            f"GitLabRunner-{os.environ['CI_JOB_ID']}-{os.environ['CI_COMMIT_SHORT_SHA']}"
         ),
         "WebIdentityToken": raw_jwt,
         "DurationSeconds": _credentials_duration(default_duration),
     }
 
-    # if this is a PR build, narrow down the permissions to only allow access to the PR build prefix
+    # Configure bucket prefixes for this job
+    # Only upload blobs/* and the manifest for this job or the index if there is no SPEC
+    bucket_arn = os.environ[f"{arn_prefix}_BINARY_MIRROR_BUCKET_ARN"]
+    prefix_parts = [decoded_jwt["ref"]]
     if decoded_jwt["aud"] == "pr_binary_mirror":
-        assume_role_kwargs["Policy"] = json.dumps(
-            {
-                "Statement": [
-                    {
-                        "Effect": "Allow",
-                        # allow every action the broader RoleArn allows
-                        "Action": "*",
-                        # scope the actions down the pr prefix
-                        "Resource": [
-                            f"{os.environ['PR_BINARY_MIRROR_BUCKET_ARN']}/{os.environ['CI_PROJECT_NAME']}/{os.environ['CI_COMMIT_REF_NAME']}/*",
-                        ],
-                    },
-                    {
-                        # ListBucket applies to the bucket itself, so scope it with s3:prefix instead
-                        "Effect": "Allow",
-                        "Action": "s3:ListBucket",
-                        "Resource": os.environ["PR_BINARY_MIRROR_BUCKET_ARN"],
-                        "Condition": {
-                            "StringLike": {
-                                "s3:prefix": [
-                                    f"{os.environ['CI_PROJECT_NAME']}/{os.environ['CI_COMMIT_REF_NAME']}",
-                                    f"{os.environ['CI_PROJECT_NAME']}/{os.environ['CI_COMMIT_REF_NAME']}/*",
-                                ]
-                            }
-                        },
-                    },
-                ]
-            }
+        prefix_parts.insert(0, decoded_jwt["project_path"].rsplit("/", 1)[-1])
+    mirror_prefix = "/".join(prefix_parts)
+
+    read_resources = [
+        f"{bucket_arn}/{mirror_prefix}/v3/*",
+        f"{bucket_arn}/{mirror_prefix}/blobs/*",
+    ]
+    # Allow writing blobs.
+    # Until the --no-push-keys option is added we also need to allow pushing keys as well.
+    write_resources = {
+        f"{bucket_arn}/{mirror_prefix}/blobs/*",
+        f"{bucket_arn}/{mirror_prefix}/v3/manifests/key/*",
+        f"{bucket_arn}/{mirror_prefix}/v3/layout.json",
+    }
+    if "SPACK_JOB_SPEC_DAG_HASH" in os.environ:
+        # If this job is associated with a spec allow writing the spec manifest
+        spec_name = os.environ.get("SPACK_JOB_SPEC_PKG_NAME", "")
+        spec_version = os.environ.get("SPACK_JOB_SPEC_PKG_VERSION", "")
+        spec_hash = os.environ["SPACK_JOB_SPEC_DAG_HASH"]
+        if not (
+            VALID_NAME.fullmatch(spec_name)
+            and VALID_VERSION.fullmatch(spec_version)
+            and VALID_HASH.fullmatch(spec_hash)
+        ):
+            msg = "Detected invalid strings in SPACK_JOB_SPEC_* variables.\n"
+            msg += f"      PKG_NAME: {spec_name}\n"
+            msg += f"   PKG_VERSION: {spec_version}\n"
+            msg += f"      DAG_HASH: {spec_hash}\n"
+            raise ValueError(msg)
+
+        spec_manifest = f"{spec_name}-{spec_version}-{spec_hash}.spec.manifest.json"
+        write_resources.add(
+            f"{bucket_arn}/{mirror_prefix}/v3/manifests/spec/{spec_name}/{spec_manifest}"
         )
+    elif "rebuild-index" == os.environ.get("CI_JOB_NAME", ""):
+        # For the reindex job allow updating the index manifest
+        write_resources.add(
+            f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/index.manifest.json"
+        )
+    elif "sign-pkgs" == os.environ.get("CI_JOB_NAME", ""):
+        write_resources.update(
+            [
+                f"{bucket_arn}/{mirror_prefix}/v3/manifests/key/*",
+                f"{bucket_arn}/{mirror_prefix}/v3/manifests/spec/*",
+            ]
+        )
+
+    assume_role_kwargs["Policy"] = json.dumps(
+        {
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    # restrict write actions
+                    "Action": [
+                        "s3:PutObject",
+                        "s3:DeleteObject",
+                        "s3:AbortMultipartUpload",
+                    ],
+                    "Resource": list(write_resources),
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "s3:List*",
+                        "s3:Get*",
+                    ],
+                    "Resource": read_resources,
+                },
+                {
+                    # ListBucket applies to the bucket itself, so scope it with s3:prefix instead
+                    "Effect": "Allow",
+                    "Action": "s3:ListBucket",
+                    "Resource": bucket_arn,
+                    "Condition": {
+                        "StringLike": {
+                            "s3:prefix": [
+                                f"{mirror_prefix}/v3/*",
+                                f"{mirror_prefix}/blobs/*",
+                            ]
+                        }
+                    },
+                },
+            ]
+        }
+    )
 
     return assume_role_kwargs
 
@@ -111,12 +188,20 @@ def _durable_assume_role_request(assume_role_kwargs):
                         f"Unexpected response code from assume role request: {response.getcode()}"
                     )
         except urllib.error.URLError as e:
-            should_retry = type(e) is urllib.error.URLError or isinstance(e, urllib.error.HTTPError) and e.code == 400
+            should_retry = (
+                type(e) is urllib.error.URLError
+                or isinstance(e, urllib.error.HTTPError)
+                and e.code == 400
+            )
 
             if not should_retry:
                 raise e
 
-            fail_reason = "HTTP 400" if isinstance(e, urllib.error.HTTPError) and e.code == 400 else e.reason
+            fail_reason = (
+                "HTTP 400"
+                if isinstance(e, urllib.error.HTTPError) and e.code == 400
+                else e.reason
+            )
             attempts += 1
             print(
                 f"Assume role request failed ({fail_reason}), retrying ({attempts}/{max_attempts})",
@@ -127,7 +212,9 @@ def _durable_assume_role_request(assume_role_kwargs):
     raise Exception(f"Failed to assume role after {max_attempts} attempts")
 
 
-def _gitlab_token_to_credentials(gitlab_token, default_duration=TEMPORARY_CREDENTIALS_DURATION):
+def _gitlab_token_to_credentials(
+    gitlab_token, default_duration=TEMPORARY_CREDENTIALS_DURATION
+):
     token = gitlab_token.split(".")[1]
     token += "=" * ((4 - len(token) % 4) % 4)
     token = json.loads(base64.urlsafe_b64decode(token))
@@ -156,7 +243,9 @@ def _gitlab_token_to_credentials(gitlab_token, default_duration=TEMPORARY_CREDEN
 if __name__ == "__main__":
     no_defer = "--no-defer" in sys.argv[1:]
     if _deferred() and not no_defer:
-        print("SPACK_CI_DEFER_CREDENTIALS is set, skipping credentials", file=sys.stderr)
+        print(
+            "SPACK_CI_DEFER_CREDENTIALS is set, skipping credentials", file=sys.stderr
+        )
         sys.exit(0)
 
     if not os.environ.get("GITLAB_OIDC_TOKEN"):
