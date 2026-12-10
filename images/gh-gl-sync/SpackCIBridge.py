@@ -23,15 +23,20 @@ import sentry_sdk
 sentry_sdk.init(traces_sample_rate=0.1)
 
 
-def _durable_subprocess_run(*args, **kwargs):
+def _durable_subprocess_run(*args, fatal_stderr=None, **kwargs):
     """
     Calls subprocess.run with retries/exponential backoff on failure.
+    Fails without retrying if captured stderr contains fatal_stderr.
     """
     max_attempts = 5
     for attempt_num in range(max_attempts):
         try:
             return subprocess.run(*args, **kwargs, check=True)
         except subprocess.CalledProcessError as e:
+            if e.stderr:
+                sys.stderr.write(e.stderr.decode("utf-8", errors="replace"))
+            if fatal_stderr and e.stderr and fatal_stderr.encode() in e.stderr:
+                raise e
             if attempt_num == max_attempts - 1:
                 raise e
             print(
@@ -146,6 +151,15 @@ class SpackCIBridge(object):
                 return None
         return self.cached_commits[commit]
 
+    @staticmethod
+    def _pr_entry(pull, push, backlogged):
+        return {
+            'base_sha': pull.base.sha,
+            'head_sha': pull.head.sha,
+            'push': push,
+            'backlogged': backlogged,
+        }
+
     def list_github_prs(self):
         """ Return two dicts of data about open PRs on GitHub:
             one for all open PRs, and one for open PRs that are not up-to-date on GitLab."""
@@ -224,8 +238,19 @@ class SpackCIBridge(object):
                         # Check if we should defer pushing/testing this PR because it is based on "too new" of a commit
                         # of the main branch.
                         tmp_pr_branch = f"temporary_{pr_string}"
-                        _durable_subprocess_run(["git", "fetch", "--depth=2147483647", "github",
-                                                f"refs/pull/{pull.number}/head:{tmp_pr_branch}"])
+                        missing_ref = "couldn't find remote ref"
+                        try:
+                            _durable_subprocess_run(["git", "fetch", "--depth=2147483647", "github",
+                                                    f"refs/pull/{pull.number}/head:{tmp_pr_branch}"],
+                                                    stderr=subprocess.PIPE, fatal_stderr=missing_ref)
+                        except subprocess.CalledProcessError as e:
+                            # GitHub sometimes never creates refs/pull/N/head; backlog just this PR.
+                            if missing_ref.encode() not in (e.stderr or b""):
+                                raise
+                            print(f"Skip pushing {pr_string} because GitHub has no refs/pull/{pull.number}/head")
+                            pr_dict[pr_string] = self._pr_entry(
+                                pull, False, "GitHub never created this PR's head ref. Close and reopen the PR to fix.")
+                            continue
                         # Get the merge base between this PR and the main branch.
                         try:
                             merge_base_sha = _durable_subprocess_run(
@@ -298,12 +323,7 @@ class SpackCIBridge(object):
                             push = False
                             continue
 
-            pr_dict[pr_string] = {
-                'base_sha': pull.base.sha,
-                'head_sha': pull.head.sha,
-                'push': push,
-                'backlogged': backlogged,
-            }
+            pr_dict[pr_string] = self._pr_entry(pull, push, backlogged)
 
         def listify_dict(d):
             pr_strings = sorted(d.keys())
