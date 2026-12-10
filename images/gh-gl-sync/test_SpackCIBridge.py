@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import subprocess
 from unittest.mock import create_autospec, Mock, patch
 
+import pytest
+
 import github  # noqa: F401 (referenced by patch() string targets below)
 
 py_github = Mock()
@@ -545,6 +547,58 @@ def test_pipeline_status_backlogged_by_checks(capfd):
     # Verify backlogged status when the required check is missing from the API's response.
     checks_api_response = []
     verify_backlogged_by_checks(capfd, checks_api_response)
+
+
+def test_list_github_prs_skips_missing_pr_ref(tmp_path, monkeypatch, capfd):
+    """A PR whose refs/pull/N/head is absent on GitHub is skipped instead of failing the sync."""
+    def git(*args, cwd):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    # "GitHub" remote with a main branch but no refs/pull/1/head.
+    remote = tmp_path / "github.git"
+    git("init", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    seed = tmp_path / "seed"
+    git("clone", str(remote), str(seed), cwd=tmp_path)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init", cwd=seed)
+    git("push", "origin", "HEAD:main", cwd=seed)
+
+    work = tmp_path / "work"
+    work.mkdir()
+    git("init", cwd=work)
+    git("remote", "add", "github", str(remote), cwd=work)
+    git("fetch", "github", "main", cwd=work)
+    monkeypatch.chdir(work)
+
+    gh_repo = Mock()
+    gh_repo.get_pulls.return_value = [AttrDict({
+        "number": 1,
+        "draft": False,
+        "updated_at": datetime.now(timezone.utc),
+        "head": {"ref": "no_head_ref", "sha": "shafoo"},
+        "base": {"ref": "main", "sha": "shabar"},
+        "labels": {},
+    })]
+    bridge = SpackCIBridge.SpackCIBridge()
+    bridge.py_gh_repo = gh_repo
+    bridge.py_github = py_github
+    bridge.main_branch = "main"
+
+    all_prs, filtered_prs = bridge.list_github_prs()
+
+    assert all_prs["pr_strings"] == ["pr1_no_head_ref"]
+    assert all_prs["backlogged"] == ["GitHub never created this PR's head ref. Close and reopen the PR to fix."]
+    assert filtered_prs["pr_strings"] == []
+    out, _ = capfd.readouterr()
+    assert "Skip pushing pr1_no_head_ref because GitHub has no refs/pull/1/head" in out
+
+
+def test_durable_subprocess_run_fatal_stderr(tmp_path):
+    """A failure whose stderr matches fatal_stderr is raised without retrying."""
+    counter = tmp_path / "attempts"
+    cmd = ["sh", "-c", f"echo x >> {counter}; echo \"fatal: couldn't find remote ref\" >&2; exit 128"]
+    with pytest.raises(subprocess.CalledProcessError):
+        SpackCIBridge._durable_subprocess_run(cmd, stderr=subprocess.PIPE, fatal_stderr="couldn't find remote ref")
+    assert counter.read_text().count("x") == 1
 
 
 def test_pipeline_status_backlogged_for_draft_PR(capfd):
