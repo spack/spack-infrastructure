@@ -25,6 +25,19 @@ PROTECTED_BUCKET = "arn:aws:s3:::protected-binary-mirror"
 PR_ROLE = "arn:aws:iam::123456789012:role/PRBinaryMirrorRole"
 PROTECTED_ROLE = "arn:aws:iam::123456789012:role/ProtectedBinaryMirrorRole"
 
+TESTING_PREFIX = "testing"
+
+# Run a test both without and with SPACK_CI_TESTING_PREFIX set
+WITH_TESTING_PREFIX = pytest.mark.parametrize(
+    "testing", [False, True], ids=["no-testing-prefix", "testing-prefix"]
+)
+
+
+def _with_testing_prefix(prefix, testing):
+    """The mirror prefix a job's paths are expected under."""
+    return f"{TESTING_PREFIX}/{prefix}" if testing else prefix
+
+
 BUILD_JOB = {
     "CI_JOB_NAME": "pkg@1.1.1 /5vs72ju linux-ubuntu22.04-x86_64_v3 e4s",
     "SPACK_JOB_SPEC_PKG_NAME": "pkg",
@@ -50,13 +63,16 @@ def ci_env(monkeypatch):
         "CI_JOB_NAME",
         "SPACK_CI_CREDENTIALS_DURATION",
         "SPACK_CI_STACK_NAME",
+        "SPACK_CI_TESTING_PREFIX",
         *BUILD_JOB,
     ]:
         monkeypatch.delenv(key, raising=False)
 
-    def set_job(variables):
+    def set_job(variables, testing=False):
         for key, value in variables.items():
             monkeypatch.setenv(key, value)
+        if testing:
+            monkeypatch.setenv("SPACK_CI_TESTING_PREFIX", TESTING_PREFIX)
 
     return set_job
 
@@ -259,16 +275,12 @@ def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack=None):
     read_prefixes = [
         f"{bucket}/{prefix}/v3/*",
         f"{bucket}/{prefix}/blobs/*",
-        f"{bucket}/testing/{prefix}/v3/*",
-        f"{bucket}/testing/{prefix}/blobs/*",
     ]
     if stack is not None:
         read_prefixes.extend(
             [
                 f"{bucket}/{prefix}/{stack}/v3/*",
                 f"{bucket}/{prefix}/{stack}/blobs/*",
-                f"{bucket}/testing/{prefix}/{stack}/v3/*",
-                f"{bucket}/testing/{prefix}/{stack}/blobs/*",
             ]
         )
     assert sorted(read["Resource"]) == sorted(read_prefixes)
@@ -278,10 +290,6 @@ def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack=None):
         f"{prefix}/",
         f"{prefix}/v3/*",
         f"{prefix}/blobs/*",
-        f"testing/{prefix}",
-        f"testing/{prefix}/",
-        f"testing/{prefix}/v3/*",
-        f"testing/{prefix}/blobs/*",
     ]
     if stack is not None:
         list_prefixes.extend(
@@ -290,10 +298,6 @@ def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack=None):
                 f"{prefix}/{stack}/",
                 f"{prefix}/{stack}/v3/*",
                 f"{prefix}/{stack}/blobs/*",
-                f"testing/{prefix}/{stack}",
-                f"testing/{prefix}/{stack}/",
-                f"testing/{prefix}/{stack}/v3/*",
-                f"testing/{prefix}/{stack}/blobs/*",
             ]
         )
 
@@ -306,11 +310,13 @@ def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack=None):
 # policy text is stable.
 
 
+@WITH_TESTING_PREFIX
 @pytest.mark.parametrize("jwt, bucket, prefix", MIRRORS, ids=["pr", "protected"])
-def test_build_job_policy(jwt, bucket, prefix, ci_env):
+def test_build_job_policy(jwt, bucket, prefix, testing, ci_env):
     """A build job may push blobs, keys and its own spec manifest, nothing else."""
-    ci_env(BUILD_JOB)
+    ci_env(BUILD_JOB, testing)
     policy = _policy(jwt)
+    prefix = _with_testing_prefix(prefix, testing)
 
     assert set(policy) == {"write", "read", "list"}
     assert policy["write"]["Resource"] == sorted(
@@ -320,24 +326,21 @@ def test_build_job_policy(jwt, bucket, prefix, ci_env):
             f"{bucket}/{prefix}/v3/manifests/key/*",
             f"{bucket}/{prefix}/v3/manifests/spec/pkg/"
             "pkg-1.1.1-5vs72jukadmkatqdmh5adspx4kvf7jnp.spec.manifest.json",
-            f"{bucket}/testing/{prefix}/blobs/*",
-            f"{bucket}/testing/{prefix}/v3/layout.json",
-            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
-            f"{bucket}/testing/{prefix}/v3/manifests/spec/pkg/"
-            "pkg-1.1.1-5vs72jukadmkatqdmh5adspx4kvf7jnp.spec.manifest.json",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix)
 
 
+@WITH_TESTING_PREFIX
 @pytest.mark.parametrize("jwt, bucket, prefix", MIRRORS, ids=["pr", "protected"])
-def test_reindex_job_policy(jwt, bucket, prefix, ci_env):
+def test_reindex_job_policy(jwt, bucket, prefix, testing, ci_env):
     """The reindex job may push its stack's view index, but no spec manifests."""
-    ci_env(REINDEX_JOB)
+    ci_env(REINDEX_JOB, testing)
     policy = _policy(jwt)
+    prefix = _with_testing_prefix(prefix, testing)
 
     assert set(policy) == {"write", "read", "list"}
-    assert set(policy["write"]["Resource"]) == set(
+    assert policy["write"]["Resource"] == sorted(
         [
             f"{bucket}/{prefix}/blobs/*",
             f"{bucket}/{prefix}/e4s/blobs/*",
@@ -348,25 +351,18 @@ def test_reindex_job_policy(jwt, bucket, prefix, ci_env):
             f"{bucket}/{prefix}/v3/manifests/index/e4s/index.manifest.json",
             f"{bucket}/{prefix}/v3/manifests/index/index.manifest.json",
             f"{bucket}/{prefix}/v3/manifests/key/*",
-            f"{bucket}/testing/{prefix}/blobs/*",
-            f"{bucket}/testing/{prefix}/e4s/blobs/*",
-            f"{bucket}/testing/{prefix}/e4s/v3/layout.json",
-            f"{bucket}/testing/{prefix}/e4s/v3/manifests/index/index.manifest.json",
-            f"{bucket}/testing/{prefix}/e4s/v3/manifests/key/*",
-            f"{bucket}/testing/{prefix}/v3/layout.json",
-            f"{bucket}/testing/{prefix}/v3/manifests/index/e4s/index.manifest.json",
-            f"{bucket}/testing/{prefix}/v3/manifests/index/index.manifest.json",
-            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix, "e4s")
 
 
+@WITH_TESTING_PREFIX
 @pytest.mark.parametrize("jwt, bucket, prefix", MIRRORS, ids=["pr", "protected"])
-def test_sign_job_policy(jwt, bucket, prefix, ci_env):
+def test_sign_job_policy(jwt, bucket, prefix, testing, ci_env):
     """The signing job may write any spec manifest, but never the index."""
-    ci_env(SIGN_JOB)
+    ci_env(SIGN_JOB, testing)
     policy = _policy(jwt)
+    prefix = _with_testing_prefix(prefix, testing)
 
     assert set(policy) == {"write", "read", "list"}
     assert policy["write"]["Resource"] == sorted(
@@ -375,20 +371,18 @@ def test_sign_job_policy(jwt, bucket, prefix, ci_env):
             f"{bucket}/{prefix}/v3/layout.json",
             f"{bucket}/{prefix}/v3/manifests/key/*",
             f"{bucket}/{prefix}/v3/manifests/spec/*",
-            f"{bucket}/testing/{prefix}/blobs/*",
-            f"{bucket}/testing/{prefix}/v3/layout.json",
-            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
-            f"{bucket}/testing/{prefix}/v3/manifests/spec/*",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix)
 
 
+@WITH_TESTING_PREFIX
 @pytest.mark.parametrize("jwt, bucket, prefix", MIRRORS, ids=["pr", "protected"])
-def test_generate_job_policy(jwt, bucket, prefix, ci_env):
+def test_generate_job_policy(jwt, bucket, prefix, testing, ci_env):
     """Any other job, like generate, gets only the writes every job shares."""
-    ci_env(GENERATE_JOB)
+    ci_env(GENERATE_JOB, testing)
     policy = _policy(jwt)
+    prefix = _with_testing_prefix(prefix, testing)
 
     assert set(policy) == {"write", "read", "list"}
     assert policy["write"]["Resource"] == sorted(
@@ -396,14 +390,12 @@ def test_generate_job_policy(jwt, bucket, prefix, ci_env):
             f"{bucket}/{prefix}/blobs/*",
             f"{bucket}/{prefix}/v3/layout.json",
             f"{bucket}/{prefix}/v3/manifests/key/*",
-            f"{bucket}/testing/{prefix}/blobs/*",
-            f"{bucket}/testing/{prefix}/v3/layout.json",
-            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix)
 
 
+@WITH_TESTING_PREFIX
 @pytest.mark.parametrize(
     "version, manifest",
     [
@@ -415,18 +407,19 @@ def test_generate_job_policy(jwt, bucket, prefix, ci_env):
     ],
 )
 def test_policy_spec_manifest_name_matches_spack(
-    version, manifest, ci_env, protected_jwt
+    version, manifest, testing, ci_env, protected_jwt
 ):
-    ci_env({**BUILD_JOB, "SPACK_JOB_SPEC_PKG_VERSION": version})
+    ci_env({**BUILD_JOB, "SPACK_JOB_SPEC_PKG_VERSION": version}, testing)
     write = _policy(protected_jwt)["write"]
+    prefix = _with_testing_prefix("some_feature", testing)
 
     spec_writes = [r for r in write["Resource"] if "/v3/manifests/spec/" in r]
     assert spec_writes == [
-        f"{PROTECTED_BUCKET}/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json",
-        f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json",
+        f"{PROTECTED_BUCKET}/{prefix}/v3/manifests/spec/pkg/{manifest}.spec.manifest.json",
     ]
 
 
+@WITH_TESTING_PREFIX
 @pytest.mark.parametrize(
     "stack",
     [
@@ -437,29 +430,28 @@ def test_policy_spec_manifest_name_matches_spack(
         "None",
     ],
 )
-def test_policy_reindex_writes_stack_index(stack, ci_env, protected_jwt):
+def test_policy_reindex_writes_stack_index(stack, testing, ci_env, protected_jwt):
     index = "index.manifest.json"
 
-    ci_env({"CI_JOB_NAME": "rebuild-index"})
+    ci_env({"CI_JOB_NAME": "rebuild-index"}, testing)
     if stack is not None:
         ci_env({"SPACK_CI_STACK_NAME": stack})
     write = _policy(protected_jwt)["write"]
+    prefix = _with_testing_prefix("some_feature", testing)
 
-    index_writes = set([r for r in write["Resource"] if "/v3/manifests/index/" in r])
+    index_writes = [r for r in write["Resource"] if "/v3/manifests/index/" in r]
     if stack and stack != "None":
-        assert index_writes == {
-            f"{PROTECTED_BUCKET}/some_feature/v3/manifests/index/{index}",
-            f"{PROTECTED_BUCKET}/some_feature/v3/manifests/index/{stack}/{index}",
-            f"{PROTECTED_BUCKET}/some_feature/{stack}/v3/manifests/index/{index}",
-            f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/index/{index}",
-            f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/index/{stack}/{index}",
-            f"{PROTECTED_BUCKET}/testing/some_feature/{stack}/v3/manifests/index/{index}",
-        }
+        assert index_writes == sorted(
+            [
+                f"{PROTECTED_BUCKET}/{prefix}/v3/manifests/index/{index}",
+                f"{PROTECTED_BUCKET}/{prefix}/v3/manifests/index/{stack}/{index}",
+                f"{PROTECTED_BUCKET}/{prefix}/{stack}/v3/manifests/index/{index}",
+            ]
+        )
     else:
-        assert index_writes == {
-            f"{PROTECTED_BUCKET}/some_feature/v3/manifests/index/{index}",
-            f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/index/{index}",
-        }
+        assert index_writes == [
+            f"{PROTECTED_BUCKET}/{prefix}/v3/manifests/index/{index}",
+        ]
 
 
 @pytest.mark.parametrize("stack", ["*", "e4s/*", "../e4s", "E4S"])
@@ -512,11 +504,14 @@ def test_requires_bucket_arn(jwt, variable, ci_env, monkeypatch):
     [BUILD_JOB, REINDEX_JOB, SIGN_JOB, GENERATE_JOB],
     ids=["build", "reindex", "sign", "generate"],
 )
-def test_gitlab_token_to_credentials(jwt, expected_role_arn, job, ci_env, mocker):
+@WITH_TESTING_PREFIX
+def test_gitlab_token_to_credentials(
+    jwt, expected_role_arn, job, testing, ci_env, mocker
+):
     # STS is the external boundary
     mocker.patch("urllib.request.urlopen", return_value=MockResponse(200))
     request = mocker.patch("urllib.request.Request")
-    ci_env(job)
+    ci_env(job, testing)
 
     _gitlab_token_to_credentials(jwt)
 

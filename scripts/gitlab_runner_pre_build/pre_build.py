@@ -59,9 +59,9 @@ def _default_duration():
     )
 
 
-def _expand_prefixes(prefixes, mirror_prefixes):
+def _expand_prefixes(prefixes, mirror_prefixes, testing_prefix=""):
     return [
-        prefix.format(prefix=mirror)
+        prefix.format(prefix=mirror, testing_prefix=testing_prefix)
         for prefix in prefixes
         for mirror in mirror_prefixes
     ]
@@ -106,22 +106,24 @@ def _token_to_sts_request(
     if stack is not None:
         mirror_prefixes.append("/".join([mirror_prefix, stack]))
 
+    # Optionally nest every path under a testing prefix: "<testing>/<prefix>/..."
+    testing_prefix = os.environ.get("SPACK_CI_TESTING_PREFIX", "")
+    if testing_prefix:
+        testing_prefix = IMPOLITE_CHARS.sub("_", testing_prefix) + "/"
+
     read_resources = [
-        f"{bucket_arn}/{{prefix}}/v3/*",
-        f"{bucket_arn}/{{prefix}}/blobs/*",
-        f"{bucket_arn}/testing/{{prefix}}/v3/*",
-        f"{bucket_arn}/testing/{{prefix}}/blobs/*",
+        f"{bucket_arn}/{{testing_prefix}}{{prefix}}/v3/*",
+        f"{bucket_arn}/{{testing_prefix}}{{prefix}}/blobs/*",
     ]
     # Allow writing blobs.
     # Until the --no-push-keys option is added we also need to allow pushing keys as well.
     write_resources = {
-        f"{bucket_arn}/{{prefix}}/blobs/*",
-        f"{bucket_arn}/{{prefix}}/v3/manifests/key/*",
-        f"{bucket_arn}/{{prefix}}/v3/layout.json",
-        f"{bucket_arn}/testing/{{prefix}}/blobs/*",
-        f"{bucket_arn}/testing/{{prefix}}/v3/manifests/key/*",
-        f"{bucket_arn}/testing/{{prefix}}/v3/layout.json",
+        f"{bucket_arn}/{{testing_prefix}}{{prefix}}/blobs/*",
+        f"{bucket_arn}/{{testing_prefix}}{{prefix}}/v3/manifests/key/*",
+        f"{bucket_arn}/{{testing_prefix}}{{prefix}}/v3/layout.json",
     }
+    # Exact resources, added after expansion so they are not repeated per mirror prefix
+    extra_write_resources = []
     if "SPACK_JOB_SPEC_DAG_HASH" in os.environ:
         # If this job is associated with a spec allow writing the spec manifest
         spec_name = os.environ.get("SPACK_JOB_SPEC_PKG_NAME", "")
@@ -144,35 +146,24 @@ def _token_to_sts_request(
             "_", f"{spec_name}-{spec_version}-{spec_hash}"
         )
         spec_manifest += ".spec.manifest.json"
-        write_resources.update(
-            {
-                f"{bucket_arn}/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
-                f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
-            }
+        write_resources.add(
+            f"{bucket_arn}/{{testing_prefix}}{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}"
         )
     elif "rebuild-index" == os.environ.get("CI_JOB_NAME", ""):
         index = "index.manifest.json"
-        write_resources.update(
-            {
-                f"{bucket_arn}/{{prefix}}/v3/manifests/index/{index}",
-                f"{bucket_arn}/testing/{{prefix}}/v3/manifests/index/{index}",
-            }
+        write_resources.add(
+            f"{bucket_arn}/{{testing_prefix}}{{prefix}}/v3/manifests/index/{index}"
         )
         if stack is not None:
-            # Include the view manifest only for the top level mirror
-            write_resources.update(
-                {
-                    f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
-                    f"{bucket_arn}/testing/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
-                }
+            # Include the view manifest only for the top level mirror. It is not a
+            # template, so mirror_prefix is never passed through str.format().
+            extra_write_resources.append(
+                f"{bucket_arn}/{testing_prefix}{mirror_prefix}/v3/manifests/index/{stack}/{index}"
             )
     elif "sign-pkgs" == os.environ.get("CI_JOB_NAME", ""):
         # Signing may write any spec manifest that lacks a release signature
-        write_resources.update(
-            {
-                f"{bucket_arn}/{{prefix}}/v3/manifests/spec/*",
-                f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/*",
-            }
+        write_resources.add(
+            f"{bucket_arn}/{{testing_prefix}}{{prefix}}/v3/manifests/spec/*"
         )
 
     assume_role_kwargs["Policy"] = json.dumps(
@@ -187,7 +178,10 @@ def _token_to_sts_request(
                         "s3:AbortMultipartUpload",
                     ],
                     "Resource": sorted(
-                        _expand_prefixes(write_resources, mirror_prefixes)
+                        _expand_prefixes(
+                            write_resources, mirror_prefixes, testing_prefix
+                        )
+                        + extra_write_resources
                     ),
                 },
                 {
@@ -196,7 +190,9 @@ def _token_to_sts_request(
                         "s3:List*",
                         "s3:Get*",
                     ],
-                    "Resource": _expand_prefixes(read_resources, mirror_prefixes),
+                    "Resource": _expand_prefixes(
+                        read_resources, mirror_prefixes, testing_prefix
+                    ),
                 },
                 {
                     # ListBucket applies to the bucket itself, so scope it with s3:prefix instead
@@ -207,16 +203,13 @@ def _token_to_sts_request(
                         "StringLike": {
                             "s3:prefix": _expand_prefixes(
                                 [
-                                    "{prefix}",
-                                    "{prefix}/",
-                                    "{prefix}/v3/*",
-                                    "{prefix}/blobs/*",
-                                    "testing/{prefix}",
-                                    "testing/{prefix}/",
-                                    "testing/{prefix}/v3/*",
-                                    "testing/{prefix}/blobs/*",
+                                    "{testing_prefix}{prefix}",
+                                    "{testing_prefix}{prefix}/",
+                                    "{testing_prefix}{prefix}/v3/*",
+                                    "{testing_prefix}{prefix}/blobs/*",
                                 ],
                                 mirror_prefixes,
+                                testing_prefix,
                             )
                         }
                     },
