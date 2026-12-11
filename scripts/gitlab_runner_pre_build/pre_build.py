@@ -3,7 +3,9 @@ This script is responsible for taking the GITLAB_OIDC_TOKEN from the environment
 exchanging it for temporary AWS credentials. These credentials are then printed to stdout to be
 sourced by the gitlab runner in its pre_build configuration option.
 
-The temporary credentials are scoped down to only allow access to the S3 bucket prefixes and assets for the job.
+The temporary credentials are scoped down to the job's mirror prefix, and writes to the files
+that kind of job pushes. The job type comes from CI_JOB_NAME and SPACK_JOB_SPEC_*, which the job
+sets itself, so this guards against mistakes, not against a malicious job.
 
 A job that sets SPACK_CI_DEFER_CREDENTIALS to 1, true or yes gets no credentials from the runner's pre_build step,
 so its build never sees them. It runs this script with --no-defer once the build is done
@@ -25,8 +27,10 @@ MIN_CREDENTIALS_DURATION = 900  # min allowed by AWS
 DEFERRED_CREDENTIALS_DURATION = 3600  # enough to push a build's binaries
 
 VALID_NAME = re.compile(r"[a-z0-9][a-z0-9\-]*")
-VALID_VERSION = re.compile(r"[\w][\w\-\.=]*")
 VALID_HASH = re.compile(r"[a-z0-9]{32}")
+VALID_STACK = re.compile(r"[a-z0-9][a-z0-9_-]*")
+# Spack's polite_filename(): the manifest name replaces other characters with "_"
+IMPOLITE_CHARS = re.compile(r"[^A-Za-z0-9_+.-]")
 
 
 def _credentials_duration(default=TEMPORARY_CREDENTIALS_DURATION):
@@ -55,6 +59,10 @@ def _default_duration():
     )
 
 
+def _expand_prefixes(prefixes, mirror_prefixes):
+    return [prefix.format(prefix=mirror) for prefix in prefixes for mirror in mirror_prefixes]
+
+
 def _token_to_sts_request(
     raw_jwt, decoded_jwt, default_duration=TEMPORARY_CREDENTIALS_DURATION
 ):
@@ -73,24 +81,38 @@ def _token_to_sts_request(
         "DurationSeconds": _credentials_duration(default_duration),
     }
 
-    # Configure bucket prefixes for this job
-    # Only upload blobs/* and the manifest for this job or the index if there is no SPEC
     bucket_arn = os.environ[f"{arn_prefix}_BINARY_MIRROR_BUCKET_ARN"]
+
+    # Copy-only pipelines are not covered as they are no longer used.
     prefix_parts = [decoded_jwt["ref"]]
     if decoded_jwt["aud"] == "pr_binary_mirror":
         prefix_parts.insert(0, decoded_jwt["project_path"].rsplit("/", 1)[-1])
     mirror_prefix = "/".join(prefix_parts)
 
+    # Some stacks (tutorial) still write to their own mirror prefix.
+    # If a valid non-empty stack name is found we should also allow
+    # the stack prefixed mirrors.
+    stack = os.environ.get("SPACK_CI_STACK_NAME", "")
+    if stack in ("", "None"):
+        stack = None
+    elif not VALID_STACK.fullmatch(stack):
+        raise ValueError(f"Invalid SPACK_CI_STACK_NAME: {stack}")
+
+    mirror_prefixes = [mirror_prefix]
+    if stack is not None:
+        mirror_prefixes.append("/".join([mirror_prefix, stack]))
+
+
     read_resources = [
-        f"{bucket_arn}/{mirror_prefix}/v3/*",
-        f"{bucket_arn}/{mirror_prefix}/blobs/*",
+        f"{bucket_arn}/{{prefix}}/v3/*",
+        f"{bucket_arn}/{{prefix}}/blobs/*",
     ]
     # Allow writing blobs.
     # Until the --no-push-keys option is added we also need to allow pushing keys as well.
     write_resources = {
-        f"{bucket_arn}/{mirror_prefix}/blobs/*",
-        f"{bucket_arn}/{mirror_prefix}/v3/manifests/key/*",
-        f"{bucket_arn}/{mirror_prefix}/v3/layout.json",
+        f"{bucket_arn}/{{prefix}}/blobs/*",
+        f"{bucket_arn}/{{prefix}}/v3/manifests/key/*",
+        f"{bucket_arn}/{{prefix}}/v3/layout.json",
     }
     if "SPACK_JOB_SPEC_DAG_HASH" in os.environ:
         # If this job is associated with a spec allow writing the spec manifest
@@ -99,7 +121,7 @@ def _token_to_sts_request(
         spec_hash = os.environ["SPACK_JOB_SPEC_DAG_HASH"]
         if not (
             VALID_NAME.fullmatch(spec_name)
-            and VALID_VERSION.fullmatch(spec_version)
+            and spec_version
             and VALID_HASH.fullmatch(spec_hash)
         ):
             msg = "Detected invalid strings in SPACK_JOB_SPEC_* variables.\n"
@@ -108,22 +130,24 @@ def _token_to_sts_request(
             msg += f"      DAG_HASH: {spec_hash}\n"
             raise ValueError(msg)
 
-        spec_manifest = f"{spec_name}-{spec_version}-{spec_hash}.spec.manifest.json"
+        # Match Spack's format_path("{name}-{version}-{hash}"); this also keeps
+        # IAM wildcards and "/" out of the resource
+        spec_manifest = IMPOLITE_CHARS.sub(
+            "_", f"{spec_name}-{spec_version}-{spec_hash}"
+        )
+        spec_manifest += ".spec.manifest.json"
         write_resources.add(
-            f"{bucket_arn}/{mirror_prefix}/v3/manifests/spec/{spec_name}/{spec_manifest}"
+            f"{bucket_arn}/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}"
         )
     elif "rebuild-index" == os.environ.get("CI_JOB_NAME", ""):
-        # For the reindex job allow updating the index manifest
-        write_resources.add(
-            f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/index.manifest.json"
-        )
+        index = "index.manifest.json"
+        write_resources.add(f"{bucket_arn}/{{prefix}}/v3/manifests/index/{index}")
+        if stack is not None:
+            # Include the view manifest only for the top level mirror
+            write_resources.add(f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/{stack}/{index}")
     elif "sign-pkgs" == os.environ.get("CI_JOB_NAME", ""):
-        write_resources.update(
-            [
-                f"{bucket_arn}/{mirror_prefix}/v3/manifests/key/*",
-                f"{bucket_arn}/{mirror_prefix}/v3/manifests/spec/*",
-            ]
-        )
+        # Signing may write any spec manifest that lacks a release signature
+        write_resources.add(f"{bucket_arn}/{{prefix}}/v3/manifests/spec/*")
 
     assume_role_kwargs["Policy"] = json.dumps(
         {
@@ -136,7 +160,7 @@ def _token_to_sts_request(
                         "s3:DeleteObject",
                         "s3:AbortMultipartUpload",
                     ],
-                    "Resource": list(write_resources),
+                    "Resource": sorted(_expand_prefixes(write_resources, mirror_prefixes)),
                 },
                 {
                     "Effect": "Allow",
@@ -144,7 +168,7 @@ def _token_to_sts_request(
                         "s3:List*",
                         "s3:Get*",
                     ],
-                    "Resource": read_resources,
+                    "Resource": _expand_prefixes(read_resources, mirror_prefixes)
                 },
                 {
                     # ListBucket applies to the bucket itself, so scope it with s3:prefix instead
@@ -153,10 +177,12 @@ def _token_to_sts_request(
                     "Resource": bucket_arn,
                     "Condition": {
                         "StringLike": {
-                            "s3:prefix": [
-                                f"{mirror_prefix}/v3/*",
-                                f"{mirror_prefix}/blobs/*",
-                            ]
+                            "s3:prefix": _expand_prefixes([
+                                "{prefix}",
+                                "{prefix}/",
+                                "{prefix}/v3/*",
+                                "{prefix}/blobs/*",
+                            ], mirror_prefixes)
                         }
                     },
                 },
