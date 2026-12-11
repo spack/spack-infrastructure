@@ -30,12 +30,13 @@ RUN mkdir spack                                                        && \
   cd spack                                                             && \
   git init                                                             && \
   git remote add origin https://github.com/spack/spack.git             && \
-  git fetch --depth 1 origin c7c444853df6d525e7823c7cc730225a20bd5650  && \
+  git fetch --depth 1 origin eb1c975907f4bd476e26da4b795a9d2ed3e53e97  && \
   git checkout FETCH_HEAD
 
 COPY entrypoint.sh ./
 COPY fetch_keeplists.py ./
 COPY prune.py ./
+COPY update_views.py ./
 COPY prune_pr_mirrors.py ./
 
 WORKDIR /app/
