@@ -106,6 +106,8 @@ def _token_to_sts_request(
     read_resources = [
         f"{bucket_arn}/{{prefix}}/v3/*",
         f"{bucket_arn}/{{prefix}}/blobs/*",
+        f"{bucket_arn}/testing/{{prefix}}/v3/*",
+        f"{bucket_arn}/testing/{{prefix}}/blobs/*",
     ]
     # Allow writing blobs.
     # Until the --no-push-keys option is added we also need to allow pushing keys as well.
@@ -113,6 +115,9 @@ def _token_to_sts_request(
         f"{bucket_arn}/{{prefix}}/blobs/*",
         f"{bucket_arn}/{{prefix}}/v3/manifests/key/*",
         f"{bucket_arn}/{{prefix}}/v3/layout.json",
+        f"{bucket_arn}/testing/{{prefix}}/blobs/*",
+        f"{bucket_arn}/testing/{{prefix}}/v3/manifests/key/*",
+        f"{bucket_arn}/testing/{{prefix}}/v3/layout.json",
     }
     if "SPACK_JOB_SPEC_DAG_HASH" in os.environ:
         # If this job is associated with a spec allow writing the spec manifest
@@ -136,18 +141,28 @@ def _token_to_sts_request(
             "_", f"{spec_name}-{spec_version}-{spec_hash}"
         )
         spec_manifest += ".spec.manifest.json"
-        write_resources.add(
-            f"{bucket_arn}/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}"
-        )
+        write_resources.update({
+            f"{bucket_arn}/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
+            f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
+        })
     elif "rebuild-index" == os.environ.get("CI_JOB_NAME", ""):
         index = "index.manifest.json"
-        write_resources.add(f"{bucket_arn}/{{prefix}}/v3/manifests/index/{index}")
+        write_resources.update({
+            f"{bucket_arn}/{{prefix}}/v3/manifests/index/{index}",
+            f"{bucket_arn}/testing/{{prefix}}/v3/manifests/index/{index}",
+        })
         if stack is not None:
             # Include the view manifest only for the top level mirror
-            write_resources.add(f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/{stack}/{index}")
+            write_resources.update({
+                f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
+                f"{bucket_arn}/testing/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
+            })
     elif "sign-pkgs" == os.environ.get("CI_JOB_NAME", ""):
         # Signing may write any spec manifest that lacks a release signature
-        write_resources.add(f"{bucket_arn}/{{prefix}}/v3/manifests/spec/*")
+        write_resources.update({
+            f"{bucket_arn}/{{prefix}}/v3/manifests/spec/*",
+            f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/*",
+        })
 
     assume_role_kwargs["Policy"] = json.dumps(
         {
@@ -182,6 +197,10 @@ def _token_to_sts_request(
                                 "{prefix}/",
                                 "{prefix}/v3/*",
                                 "{prefix}/blobs/*",
+                                "testing/{prefix}",
+                                "testing/{prefix}/",
+                                "testing/{prefix}/v3/*",
+                                "testing/{prefix}/blobs/*",
                             ], mirror_prefixes)
                         }
                     },

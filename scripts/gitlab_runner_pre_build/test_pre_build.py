@@ -256,21 +256,32 @@ GENERATE_JOB = {"CI_JOB_NAME": "e4s-generate"}
 def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack = None):
     """Every job may read and list only its own mirror prefix."""
     read, list_bucket = policy["read"], policy["list"]
-    read_prefixes = [f"{bucket}/{prefix}/v3/*", f"{bucket}/{prefix}/blobs/*"]
+    read_prefixes = [
+        f"{bucket}/{prefix}/v3/*", f"{bucket}/{prefix}/blobs/*",
+        f"{bucket}/testing/{prefix}/v3/*", f"{bucket}/testing/{prefix}/blobs/*"
+    ]
     if stack is not None:
         read_prefixes.extend([
-            f"{bucket}/{prefix}/{stack}/v3/*", f"{bucket}/{prefix}/{stack}/blobs/*"
+            f"{bucket}/{prefix}/{stack}/v3/*", f"{bucket}/{prefix}/{stack}/blobs/*",
+            f"{bucket}/testing/{prefix}/{stack}/v3/*", f"{bucket}/testing/{prefix}/{stack}/blobs/*"
         ])
     assert sorted(read["Resource"]) == sorted(read_prefixes)
     assert list_bucket["Resource"] == bucket
-    list_prefixes = [prefix, f"{prefix}/", f"{prefix}/v3/*", f"{prefix}/blobs/*"]
+    list_prefixes = [
+        prefix, f"{prefix}/", f"{prefix}/v3/*", f"{prefix}/blobs/*",
+        f"testing/{prefix}", f"testing/{prefix}/", f"testing/{prefix}/v3/*", f"testing/{prefix}/blobs/*",
+    ]
     if stack is not None:
         list_prefixes.extend(
             [
                 f"{prefix}/{stack}",
                 f"{prefix}/{stack}/",
-                f"{prefix}/{stack}/v3/*",\
-                f"{prefix}/{stack}/blobs/*"
+                f"{prefix}/{stack}/v3/*",
+                f"{prefix}/{stack}/blobs/*",
+                f"testing/{prefix}/{stack}",
+                f"testing/{prefix}/{stack}/",
+                f"testing/{prefix}/{stack}/v3/*",
+                f"testing/{prefix}/{stack}/blobs/*",
             ]
         )
 
@@ -295,6 +306,11 @@ def test_build_job_policy(jwt, bucket, prefix, ci_env):
             f"{bucket}/{prefix}/v3/manifests/key/*",
             f"{bucket}/{prefix}/v3/manifests/spec/pkg/"
             "pkg-1.1.1-5vs72jukadmkatqdmh5adspx4kvf7jnp.spec.manifest.json",
+            f"{bucket}/testing/{prefix}/blobs/*",
+            f"{bucket}/testing/{prefix}/v3/layout.json",
+            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
+            f"{bucket}/testing/{prefix}/v3/manifests/spec/pkg/"
+            "pkg-1.1.1-5vs72jukadmkatqdmh5adspx4kvf7jnp.spec.manifest.json",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix)
@@ -309,15 +325,24 @@ def test_reindex_job_policy(jwt, bucket, prefix, ci_env):
     assert set(policy) == {"write", "read", "list"}
     assert set(policy["write"]["Resource"]) == set(
         [
-            f"{bucket}/{prefix}/v3/manifests/index/index.manifest.json",
-            f"{bucket}/{prefix}/v3/manifests/index/e4s/index.manifest.json",
-            f"{bucket}/{prefix}/e4s/v3/manifests/index/index.manifest.json",
             f"{bucket}/{prefix}/blobs/*",
-            f"{bucket}/{prefix}/v3/layout.json",
-            f"{bucket}/{prefix}/v3/manifests/key/*",
             f"{bucket}/{prefix}/e4s/blobs/*",
             f"{bucket}/{prefix}/e4s/v3/layout.json",
+            f"{bucket}/{prefix}/e4s/v3/manifests/index/index.manifest.json",
             f"{bucket}/{prefix}/e4s/v3/manifests/key/*",
+            f"{bucket}/{prefix}/v3/layout.json",
+            f"{bucket}/{prefix}/v3/manifests/index/e4s/index.manifest.json",
+            f"{bucket}/{prefix}/v3/manifests/index/index.manifest.json",
+            f"{bucket}/{prefix}/v3/manifests/key/*",
+            f"{bucket}/testing/{prefix}/blobs/*",
+            f"{bucket}/testing/{prefix}/e4s/blobs/*",
+            f"{bucket}/testing/{prefix}/e4s/v3/layout.json",
+            f"{bucket}/testing/{prefix}/e4s/v3/manifests/index/index.manifest.json",
+            f"{bucket}/testing/{prefix}/e4s/v3/manifests/key/*",
+            f"{bucket}/testing/{prefix}/v3/layout.json",
+            f"{bucket}/testing/{prefix}/v3/manifests/index/e4s/index.manifest.json",
+            f"{bucket}/testing/{prefix}/v3/manifests/index/index.manifest.json",
+            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix, "e4s")
@@ -336,6 +361,10 @@ def test_sign_job_policy(jwt, bucket, prefix, ci_env):
             f"{bucket}/{prefix}/v3/layout.json",
             f"{bucket}/{prefix}/v3/manifests/key/*",
             f"{bucket}/{prefix}/v3/manifests/spec/*",
+            f"{bucket}/testing/{prefix}/blobs/*",
+            f"{bucket}/testing/{prefix}/v3/layout.json",
+            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
+            f"{bucket}/testing/{prefix}/v3/manifests/spec/*",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix)
@@ -353,6 +382,9 @@ def test_generate_job_policy(jwt, bucket, prefix, ci_env):
             f"{bucket}/{prefix}/blobs/*",
             f"{bucket}/{prefix}/v3/layout.json",
             f"{bucket}/{prefix}/v3/manifests/key/*",
+            f"{bucket}/testing/{prefix}/blobs/*",
+            f"{bucket}/testing/{prefix}/v3/layout.json",
+            f"{bucket}/testing/{prefix}/v3/manifests/key/*",
         ]
     )
     _assert_reads_limited_to_mirror(policy, bucket, prefix)
@@ -376,7 +408,8 @@ def test_policy_spec_manifest_name_matches_spack(
 
     spec_writes = [r for r in write["Resource"] if "/v3/manifests/spec/" in r]
     assert spec_writes == [
-        f"{PROTECTED_BUCKET}/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json"
+        f"{PROTECTED_BUCKET}/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json",
+        f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json"
     ]
 
 
@@ -404,10 +437,14 @@ def test_policy_reindex_writes_stack_index(stack, ci_env, protected_jwt):
             f"{PROTECTED_BUCKET}/some_feature/v3/manifests/index/{index}",
             f"{PROTECTED_BUCKET}/some_feature/v3/manifests/index/{stack}/{index}",
             f"{PROTECTED_BUCKET}/some_feature/{stack}/v3/manifests/index/{index}",
+            f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/index/{index}",
+            f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/index/{stack}/{index}",
+            f"{PROTECTED_BUCKET}/testing/some_feature/{stack}/v3/manifests/index/{index}",
         }
     else:
         assert index_writes == {
             f"{PROTECTED_BUCKET}/some_feature/v3/manifests/index/{index}",
+            f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/index/{index}",
         }
 
 
