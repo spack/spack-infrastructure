@@ -253,23 +253,35 @@ SIGN_JOB = {"CI_JOB_NAME": "sign-pkgs"}
 GENERATE_JOB = {"CI_JOB_NAME": "e4s-generate"}
 
 
-def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack = None):
+def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack=None):
     """Every job may read and list only its own mirror prefix."""
     read, list_bucket = policy["read"], policy["list"]
     read_prefixes = [
-        f"{bucket}/{prefix}/v3/*", f"{bucket}/{prefix}/blobs/*",
-        f"{bucket}/testing/{prefix}/v3/*", f"{bucket}/testing/{prefix}/blobs/*"
+        f"{bucket}/{prefix}/v3/*",
+        f"{bucket}/{prefix}/blobs/*",
+        f"{bucket}/testing/{prefix}/v3/*",
+        f"{bucket}/testing/{prefix}/blobs/*",
     ]
     if stack is not None:
-        read_prefixes.extend([
-            f"{bucket}/{prefix}/{stack}/v3/*", f"{bucket}/{prefix}/{stack}/blobs/*",
-            f"{bucket}/testing/{prefix}/{stack}/v3/*", f"{bucket}/testing/{prefix}/{stack}/blobs/*"
-        ])
+        read_prefixes.extend(
+            [
+                f"{bucket}/{prefix}/{stack}/v3/*",
+                f"{bucket}/{prefix}/{stack}/blobs/*",
+                f"{bucket}/testing/{prefix}/{stack}/v3/*",
+                f"{bucket}/testing/{prefix}/{stack}/blobs/*",
+            ]
+        )
     assert sorted(read["Resource"]) == sorted(read_prefixes)
     assert list_bucket["Resource"] == bucket
     list_prefixes = [
-        prefix, f"{prefix}/", f"{prefix}/v3/*", f"{prefix}/blobs/*",
-        f"testing/{prefix}", f"testing/{prefix}/", f"testing/{prefix}/v3/*", f"testing/{prefix}/blobs/*",
+        prefix,
+        f"{prefix}/",
+        f"{prefix}/v3/*",
+        f"{prefix}/blobs/*",
+        f"testing/{prefix}",
+        f"testing/{prefix}/",
+        f"testing/{prefix}/v3/*",
+        f"testing/{prefix}/blobs/*",
     ]
     if stack is not None:
         list_prefixes.extend(
@@ -285,7 +297,9 @@ def _assert_reads_limited_to_mirror(policy, bucket, prefix, stack = None):
             ]
         )
 
-    assert sorted(list_bucket["Condition"]["StringLike"]["s3:prefix"]) == sorted(list_prefixes)
+    assert sorted(list_bucket["Condition"]["StringLike"]["s3:prefix"]) == sorted(
+        list_prefixes
+    )
 
 
 # The write lists below are compared in order: pre_build.py sorts them so the
@@ -409,7 +423,7 @@ def test_policy_spec_manifest_name_matches_spack(
     spec_writes = [r for r in write["Resource"] if "/v3/manifests/spec/" in r]
     assert spec_writes == [
         f"{PROTECTED_BUCKET}/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json",
-        f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json"
+        f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/spec/pkg/{manifest}.spec.manifest.json",
     ]
 
 
@@ -446,7 +460,6 @@ def test_policy_reindex_writes_stack_index(stack, ci_env, protected_jwt):
             f"{PROTECTED_BUCKET}/some_feature/v3/manifests/index/{index}",
             f"{PROTECTED_BUCKET}/testing/some_feature/v3/manifests/index/{index}",
         }
-
 
 
 @pytest.mark.parametrize("stack", ["*", "e4s/*", "../e4s", "E4S"])

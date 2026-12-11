@@ -60,7 +60,11 @@ def _default_duration():
 
 
 def _expand_prefixes(prefixes, mirror_prefixes):
-    return [prefix.format(prefix=mirror) for prefix in prefixes for mirror in mirror_prefixes]
+    return [
+        prefix.format(prefix=mirror)
+        for prefix in prefixes
+        for mirror in mirror_prefixes
+    ]
 
 
 def _token_to_sts_request(
@@ -102,7 +106,6 @@ def _token_to_sts_request(
     if stack is not None:
         mirror_prefixes.append("/".join([mirror_prefix, stack]))
 
-
     read_resources = [
         f"{bucket_arn}/{{prefix}}/v3/*",
         f"{bucket_arn}/{{prefix}}/blobs/*",
@@ -141,28 +144,36 @@ def _token_to_sts_request(
             "_", f"{spec_name}-{spec_version}-{spec_hash}"
         )
         spec_manifest += ".spec.manifest.json"
-        write_resources.update({
-            f"{bucket_arn}/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
-            f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
-        })
+        write_resources.update(
+            {
+                f"{bucket_arn}/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
+                f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/{spec_name}/{spec_manifest}",
+            }
+        )
     elif "rebuild-index" == os.environ.get("CI_JOB_NAME", ""):
         index = "index.manifest.json"
-        write_resources.update({
-            f"{bucket_arn}/{{prefix}}/v3/manifests/index/{index}",
-            f"{bucket_arn}/testing/{{prefix}}/v3/manifests/index/{index}",
-        })
+        write_resources.update(
+            {
+                f"{bucket_arn}/{{prefix}}/v3/manifests/index/{index}",
+                f"{bucket_arn}/testing/{{prefix}}/v3/manifests/index/{index}",
+            }
+        )
         if stack is not None:
             # Include the view manifest only for the top level mirror
-            write_resources.update({
-                f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
-                f"{bucket_arn}/testing/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
-            })
+            write_resources.update(
+                {
+                    f"{bucket_arn}/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
+                    f"{bucket_arn}/testing/{mirror_prefix}/v3/manifests/index/{stack}/{index}",
+                }
+            )
     elif "sign-pkgs" == os.environ.get("CI_JOB_NAME", ""):
         # Signing may write any spec manifest that lacks a release signature
-        write_resources.update({
-            f"{bucket_arn}/{{prefix}}/v3/manifests/spec/*",
-            f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/*",
-        })
+        write_resources.update(
+            {
+                f"{bucket_arn}/{{prefix}}/v3/manifests/spec/*",
+                f"{bucket_arn}/testing/{{prefix}}/v3/manifests/spec/*",
+            }
+        )
 
     assume_role_kwargs["Policy"] = json.dumps(
         {
@@ -175,7 +186,9 @@ def _token_to_sts_request(
                         "s3:DeleteObject",
                         "s3:AbortMultipartUpload",
                     ],
-                    "Resource": sorted(_expand_prefixes(write_resources, mirror_prefixes)),
+                    "Resource": sorted(
+                        _expand_prefixes(write_resources, mirror_prefixes)
+                    ),
                 },
                 {
                     "Effect": "Allow",
@@ -183,7 +196,7 @@ def _token_to_sts_request(
                         "s3:List*",
                         "s3:Get*",
                     ],
-                    "Resource": _expand_prefixes(read_resources, mirror_prefixes)
+                    "Resource": _expand_prefixes(read_resources, mirror_prefixes),
                 },
                 {
                     # ListBucket applies to the bucket itself, so scope it with s3:prefix instead
@@ -192,16 +205,19 @@ def _token_to_sts_request(
                     "Resource": bucket_arn,
                     "Condition": {
                         "StringLike": {
-                            "s3:prefix": _expand_prefixes([
-                                "{prefix}",
-                                "{prefix}/",
-                                "{prefix}/v3/*",
-                                "{prefix}/blobs/*",
-                                "testing/{prefix}",
-                                "testing/{prefix}/",
-                                "testing/{prefix}/v3/*",
-                                "testing/{prefix}/blobs/*",
-                            ], mirror_prefixes)
+                            "s3:prefix": _expand_prefixes(
+                                [
+                                    "{prefix}",
+                                    "{prefix}/",
+                                    "{prefix}/v3/*",
+                                    "{prefix}/blobs/*",
+                                    "testing/{prefix}",
+                                    "testing/{prefix}/",
+                                    "testing/{prefix}/v3/*",
+                                    "testing/{prefix}/blobs/*",
+                                ],
+                                mirror_prefixes,
+                            )
                         }
                     },
                 },
