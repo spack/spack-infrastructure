@@ -103,7 +103,10 @@ def _token_to_sts_request(
         raise ValueError(f"Invalid SPACK_CI_STACK_NAME: {stack}")
 
     mirror_prefixes = [mirror_prefix]
-    if stack is not None:
+    # Currently only the tutorial needs the additional scopes.
+    # In general a long stack name can make the STS request too large and fail,
+    # so don't include it unless it is known to be needed.
+    if stack == "tutorial":
         mirror_prefixes.append("/".join([mirror_prefix, stack]))
 
     # Optionally nest every path under a testing prefix: "<testing>/<prefix>/..."
@@ -111,10 +114,6 @@ def _token_to_sts_request(
     if testing_prefix:
         testing_prefix = IMPOLITE_CHARS.sub("_", testing_prefix) + "/"
 
-    read_resources = [
-        f"{bucket_arn}/{{testing_prefix}}{{prefix}}/v3/*",
-        f"{bucket_arn}/{{testing_prefix}}{{prefix}}/blobs/*",
-    ]
     # Allow writing blobs.
     # Until the --no-push-keys option is added we also need to allow pushing keys as well.
     write_resources = {
@@ -185,16 +184,6 @@ def _token_to_sts_request(
                     ),
                 },
                 {
-                    "Effect": "Allow",
-                    "Action": [
-                        "s3:List*",
-                        "s3:Get*",
-                    ],
-                    "Resource": _expand_prefixes(
-                        read_resources, mirror_prefixes, testing_prefix
-                    ),
-                },
-                {
                     # ListBucket applies to the bucket itself, so scope it with s3:prefix instead
                     "Effect": "Allow",
                     "Action": "s3:ListBucket",
@@ -203,10 +192,7 @@ def _token_to_sts_request(
                         "StringLike": {
                             "s3:prefix": _expand_prefixes(
                                 [
-                                    "{testing_prefix}{prefix}",
-                                    "{testing_prefix}{prefix}/",
-                                    "{testing_prefix}{prefix}/v3/*",
-                                    "{testing_prefix}{prefix}/blobs/*",
+                                    "{testing_prefix}{prefix}/*",
                                 ],
                                 mirror_prefixes,
                                 testing_prefix,
@@ -215,7 +201,8 @@ def _token_to_sts_request(
                     },
                 },
             ]
-        }
+        },
+        separators=(",", ":"),
     )
 
     return assume_role_kwargs
@@ -295,6 +282,10 @@ def _gitlab_token_to_credentials(
 
 
 if __name__ == "__main__":
+    set_env_cmd = "export "
+    if sys.platform == "win32":
+        set_env_cmd = "$Env:"
+
     no_defer = "--no-defer" in sys.argv[1:]
     if _deferred() and not no_defer:
         print(
@@ -310,10 +301,8 @@ if __name__ == "__main__":
         os.environ["GITLAB_OIDC_TOKEN"], _default_duration()
     )
 
-    set_env_cmd = "export "
-    if sys.platform == "win32":
-        set_env_cmd = "$Env:"
     # print credentials to stdout
+    print(f'{set_env_cmd}GITLAB_OIDC_TOKEN=""')
     print(f'{set_env_cmd}AWS_ACCESS_KEY_ID="{response["AccessKeyId"]}"')
     print(f'{set_env_cmd}AWS_SECRET_ACCESS_KEY="{response["SecretAccessKey"]}"')
     print(f'{set_env_cmd}AWS_SESSION_TOKEN="{response["SessionToken"]}"')
