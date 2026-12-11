@@ -549,22 +549,31 @@ def test_pipeline_status_backlogged_by_checks(capfd):
     verify_backlogged_by_checks(capfd, checks_api_response)
 
 
-def test_list_github_prs_skips_missing_pr_ref(tmp_path, monkeypatch, capfd):
-    """A PR whose refs/pull/N/head is absent on GitHub is skipped instead of failing the sync."""
-    def git(*args, cwd):
-        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+def _bridge_with_missing_pr_ref(tmp_path, monkeypatch, head_sha=None):
+    """Set up a "GitHub" remote with no refs/pull/1/head and a bridge whose PR 1 points at head_sha.
+    By default head_sha is a real commit on the remote's feature branch."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
 
-    # "GitHub" remote with a main branch but no refs/pull/1/head.
+    def git(*args, cwd):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              cwd=cwd, check=True, capture_output=True).stdout.decode().strip()
+
     remote = tmp_path / "github.git"
     git("init", "--bare", "-b", "main", str(remote), cwd=tmp_path)
     seed = tmp_path / "seed"
     git("clone", str(remote), str(seed), cwd=tmp_path)
-    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "init", cwd=seed)
+    git("commit", "--allow-empty", "-m", "init", cwd=seed)
+    main_sha = git("rev-parse", "HEAD", cwd=seed)
     git("push", "origin", "HEAD:main", cwd=seed)
+    git("commit", "--allow-empty", "-m", "pr change", cwd=seed)
+    feature_sha = git("rev-parse", "HEAD", cwd=seed)
+    git("push", "origin", "HEAD:refs/heads/feature", cwd=seed)
 
     work = tmp_path / "work"
     work.mkdir()
     git("init", cwd=work)
+    git("config", "user.name", "t", cwd=work)
+    git("config", "user.email", "t@t", cwd=work)
     git("remote", "add", "github", str(remote), cwd=work)
     git("fetch", "github", "main", cwd=work)
     monkeypatch.chdir(work)
@@ -574,22 +583,44 @@ def test_list_github_prs_skips_missing_pr_ref(tmp_path, monkeypatch, capfd):
         "number": 1,
         "draft": False,
         "updated_at": datetime.now(timezone.utc),
-        "head": {"ref": "no_head_ref", "sha": "shafoo"},
-        "base": {"ref": "main", "sha": "shabar"},
+        "head": {"ref": "no_head_ref", "sha": head_sha or feature_sha},
+        "base": {"ref": "main", "sha": main_sha},
         "labels": {},
     })]
     bridge = SpackCIBridge.SpackCIBridge()
     bridge.py_gh_repo = gh_repo
     bridge.py_github = py_github
     bridge.main_branch = "main"
+    bridge.latest_tested_main_commit = main_sha
+    return bridge
+
+
+def test_list_github_prs_fetches_head_sha_when_pr_ref_missing(tmp_path, monkeypatch, capfd):
+    """A PR whose refs/pull/N/head is absent on GitHub is fetched by its head SHA and pushed."""
+    bridge = _bridge_with_missing_pr_ref(tmp_path, monkeypatch)
 
     all_prs, filtered_prs = bridge.list_github_prs()
 
     assert all_prs["pr_strings"] == ["pr1_no_head_ref"]
-    assert all_prs["backlogged"] == ["GitHub never created this PR's head ref. Close and reopen the PR to fix."]
+    assert all_prs["backlogged"] == [False]
+    assert filtered_prs["pr_strings"] == ["pr1_no_head_ref"]
+    out, _ = capfd.readouterr()
+    assert "GitHub has no refs/pull/1/head, fetching" in out
+    assert "Merge succeeded, ready to push pr1_no_head_ref" in out
+
+
+def test_list_github_prs_backlogs_when_head_sha_missing(tmp_path, monkeypatch, capfd):
+    """A PR is backlogged when neither refs/pull/N/head nor its head SHA can be fetched."""
+    missing_sha = "0123456789012345678901234567890123456789"
+    bridge = _bridge_with_missing_pr_ref(tmp_path, monkeypatch, head_sha=missing_sha)
+
+    all_prs, filtered_prs = bridge.list_github_prs()
+
+    assert all_prs["pr_strings"] == ["pr1_no_head_ref"]
+    assert all_prs["backlogged"] == ["GitLab CI couldn't fetch this PR's head commit from GitHub."]
     assert filtered_prs["pr_strings"] == []
     out, _ = capfd.readouterr()
-    assert "Skip pushing pr1_no_head_ref because GitHub has no refs/pull/1/head" in out
+    assert f"Skip pushing pr1_no_head_ref because fetching its HEAD {missing_sha} failed" in out
 
 
 def test_durable_subprocess_run_fatal_stderr(tmp_path):
