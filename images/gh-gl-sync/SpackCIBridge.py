@@ -244,13 +244,21 @@ class SpackCIBridge(object):
                                                     f"refs/pull/{pull.number}/head:{tmp_pr_branch}"],
                                                     stderr=subprocess.PIPE, fatal_stderr=missing_ref)
                         except subprocess.CalledProcessError as e:
-                            # GitHub sometimes never creates refs/pull/N/head; backlog just this PR.
+                            # GitHub sometimes never creates refs/pull/N/head; fetch the head commit by SHA instead.
                             if missing_ref.encode() not in (e.stderr or b""):
                                 raise
-                            print(f"Skip pushing {pr_string} because GitHub has no refs/pull/{pull.number}/head")
-                            pr_dict[pr_string] = self._pr_entry(
-                                pull, False, "GitHub never created this PR's head ref. Close and reopen the PR to fix.")
-                            continue
+                            print(f"GitHub has no refs/pull/{pull.number}/head, fetching {pull.head.sha} instead")
+                            try:
+                                # Don't retry a commit GitHub doesn't have.
+                                _durable_subprocess_run(["git", "fetch", "--depth=2147483647", "github",
+                                                        f"{pull.head.sha}:{tmp_pr_branch}"],
+                                                        stderr=subprocess.PIPE, fatal_stderr="not our ref")
+                            except subprocess.CalledProcessError:
+                                # Backlog just this PR on any failure; its ref is already known to be missing.
+                                print(f"Skip pushing {pr_string} because fetching its HEAD {pull.head.sha} failed")
+                                pr_dict[pr_string] = self._pr_entry(
+                                    pull, False, "GitLab CI couldn't fetch this PR's head commit from GitHub.")
+                                continue
                         # Get the merge base between this PR and the main branch.
                         try:
                             merge_base_sha = _durable_subprocess_run(
