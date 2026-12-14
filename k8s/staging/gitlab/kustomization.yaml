@@ -52,6 +52,21 @@ patches:
       - op: add
         path: /spec/values/gitlab/sidekiq/maxReplicas
         value: 2
+      # Staging load is tiny: 30-day peaks were gitaly 0.2 CPU/1Gi, sidekiq 1 CPU/2.7Gi.
+      # Gitaly gets most of a large node's memory so full repacks have headroom.
+      - op: replace
+        path: /spec/values/gitlab/gitaly/resources
+        value:
+          requests:
+            cpu: 1
+            memory: 6Gi
+          limits:
+            memory: 6Gi
+      - op: replace
+        path: /spec/values/gitlab/sidekiq/resources/requests
+        value:
+          cpu: 1
+          memory: 4G
       - op: replace
         path: /spec/values/gitlab/toolbox/replicas
         value: 1
