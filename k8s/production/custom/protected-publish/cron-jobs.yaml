@@ -5,6 +5,7 @@ metadata:
   name: protected-publish
   namespace: custom
 spec:
+  suspend: true
   schedule: "0 */3 * * *" # At the start of every 3rd hour
   concurrencyPolicy: Forbid
   jobTemplate:
