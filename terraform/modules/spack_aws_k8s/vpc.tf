@@ -24,7 +24,7 @@ module "vpc" {
 
   enable_nat_gateway     = true
   single_nat_gateway     = var.single_nat_gateway
-  one_nat_gateway_per_az = !var.single_nat_gateway
+  one_nat_gateway_per_az = true
 
   public_subnet_tags = {
     "kubernetes.io/role/elb" = 1

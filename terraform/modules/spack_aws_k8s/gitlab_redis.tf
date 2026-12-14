@@ -19,9 +19,9 @@ resource "aws_elasticache_replication_group" "gitlab" {
   apply_immediately          = true
   auto_minor_version_upgrade = false
 
-  # Failover needs a standby. To go to 1 node, first apply with gitlab_redis_failover = false.
-  automatic_failover_enabled = var.gitlab_redis_failover && var.gitlab_redis_num_cache_clusters > 1
-  multi_az_enabled           = var.gitlab_redis_failover && var.gitlab_redis_num_cache_clusters > 1
+  # Failover needs a standby
+  automatic_failover_enabled = var.gitlab_redis_num_cache_clusters > 1
+  multi_az_enabled           = var.gitlab_redis_num_cache_clusters > 1
 
   # Primary plus standbys in other AZs; GitLab only uses the primary.
   # AZs apply only at creation, so check placement after changing the count.

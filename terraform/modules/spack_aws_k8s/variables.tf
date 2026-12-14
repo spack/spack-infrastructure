@@ -65,12 +65,6 @@ variable "gitlab_redis_num_cache_clusters" {
   }
 }
 
-variable "gitlab_redis_failover" {
-  description = "Enable automatic failover and multi-AZ for GitLab Redis. Always off with 1 node."
-  type        = bool
-  default     = true
-}
-
 variable "create_gitlab_db_proxy" {
   description = "Put an RDS Proxy in front of the GitLab database. If false, GitLab connects directly. After changing, reconcile the gitlab HelmRelease so pods pick up the new host."
   type        = bool
