@@ -103,7 +103,7 @@ images:
       '
 
   - path: ./images/protected-publish
-    image: ghcr.io/spack/protected-publish:0.0.15
+    image: ghcr.io/spack/protected-publish:0.0.16
     test: |
       docker run --rm "$IMAGE" --help
       # migrate.sh is run from this image too (see migrate_job.yaml)

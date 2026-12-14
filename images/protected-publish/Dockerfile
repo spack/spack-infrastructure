@@ -22,8 +22,9 @@ RUN uv sync --locked --no-dev --no-cache
 
 # aws-encryption-cli (used by migrate.sh) gets its own isolated environment, for the
 # same reason as the AWS CLI above. It imports pkg_resources, which setuptools 82 removed.
+# It also imports six without depending on it, which python-dateutil 4 no longer brings in.
 RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
-    uv tool install --no-cache aws-encryption-sdk-cli==4.2.0 --with "setuptools<82"
+    uv tool install --no-cache aws-encryption-sdk-cli==4.2.0 --with "setuptools<82" --with six
 
 COPY pkg /srcs/pkg
 COPY --chmod=755 migrate.sh /srcs/migrate.sh
