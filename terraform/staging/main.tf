@@ -12,6 +12,10 @@ module "spack_aws_k8s" {
   gitlab_redis_instance_class = "cache.t4g.small"
 
   cdash_db_instance_class = "db.t4g.small"
+
+  # Staging needs no HA. Failover goes off before Redis drops to 1 node.
+  single_nat_gateway    = true
+  gitlab_redis_failover = false
 }
 
 module "spack_flux" {

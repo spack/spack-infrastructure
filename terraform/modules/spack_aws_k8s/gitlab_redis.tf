@@ -4,7 +4,7 @@ resource "aws_elasticache_subnet_group" "gitlab" {
 }
 
 locals {
-  gitlab_redis_azs = slice(local.azs, 0, 2)
+  gitlab_redis_azs = slice(local.azs, 0, min(var.gitlab_redis_num_cache_clusters, length(local.azs)))
 }
 
 resource "aws_elasticache_replication_group" "gitlab" {
@@ -19,16 +19,24 @@ resource "aws_elasticache_replication_group" "gitlab" {
   apply_immediately          = true
   auto_minor_version_upgrade = false
 
-  automatic_failover_enabled = true
-  multi_az_enabled           = true
+  # Failover needs a standby. To go to 1 node, first apply with gitlab_redis_failover = false.
+  automatic_failover_enabled = var.gitlab_redis_failover && var.gitlab_redis_num_cache_clusters > 1
+  multi_az_enabled           = var.gitlab_redis_failover && var.gitlab_redis_num_cache_clusters > 1
 
-  # Primary plus one standby in another AZ; GitLab only uses the primary.
+  # Primary plus standbys in other AZs; GitLab only uses the primary.
   # AZs apply only at creation, so check placement after changing the count.
   preferred_cache_cluster_azs = local.gitlab_redis_azs
   num_cache_clusters          = length(local.gitlab_redis_azs)
 
   # Allow EKS nodes to access redis
   security_group_ids = [module.eks.node_security_group_id]
+
+  lifecycle {
+    precondition {
+      condition     = var.gitlab_redis_num_cache_clusters <= length(local.azs)
+      error_message = "gitlab_redis_num_cache_clusters exceeds the number of AZs in this region."
+    }
+  }
 
   log_delivery_configuration {
     destination      = aws_cloudwatch_log_group.gitlab_elasticache_slow.name
