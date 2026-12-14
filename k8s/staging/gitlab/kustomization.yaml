@@ -45,6 +45,13 @@ patches:
       - op: replace
         path: /spec/values/gitlab/webservice/minReplicas
         value: 1
+      # Keep DB connections under db.t4g.small's limit
+      - op: replace
+        path: /spec/values/gitlab/webservice/maxReplicas
+        value: 4
+      - op: add
+        path: /spec/values/gitlab/sidekiq/maxReplicas
+        value: 2
       - op: replace
         path: /spec/values/gitlab/toolbox/replicas
         value: 1

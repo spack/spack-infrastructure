@@ -71,20 +71,24 @@ module "postgres_security_group" {
   description = "Security group for RDS PostgreSQL database"
   vpc_id      = module.vpc.vpc_id
 
-  # Only allow cluster workloads and the GitLab RDS proxy. CI runner nodes use a separate security
-  # group and must not be able to reach the databases; see runner_node_security_group.tf.
-  ingress_with_source_security_group_id = [
-    {
-      rule                     = "postgresql-tcp"
-      description              = "PostgreSQL access from EKS nodes"
-      source_security_group_id = module.eks.node_security_group_id
-    },
-    {
-      rule                     = "postgresql-tcp"
-      description              = "PostgreSQL access from the GitLab RDS proxy"
-      source_security_group_id = module.gitlab_db_proxy_sg.security_group_id
-    },
-  ]
+  # Only allow cluster workloads and, if enabled, the GitLab RDS proxy. CI runner nodes use a separate
+  # security group and must not be able to reach the databases; see runner_node_security_group.tf.
+  ingress_with_source_security_group_id = concat(
+    [
+      {
+        rule                     = "postgresql-tcp"
+        description              = "PostgreSQL access from EKS nodes"
+        source_security_group_id = module.eks.node_security_group_id
+      },
+    ],
+    var.create_gitlab_db_proxy ? [
+      {
+        rule                     = "postgresql-tcp"
+        description              = "PostgreSQL access from the GitLab RDS proxy"
+        source_security_group_id = module.gitlab_db_proxy_sg.security_group_id
+      },
+    ] : [],
+  )
 }
 
 # RDS Proxy (connection pooling)
@@ -93,23 +97,41 @@ data "aws_kms_alias" "secretsmanager" {
 }
 
 resource "aws_secretsmanager_secret" "gitlab_db" {
+  count = var.create_gitlab_db_proxy ? 1 : 0
+
   name        = "spack-gitlab${local.suffix}-db-proxy-credentials"
   description = "GitLab database superuser, ${local.gitlab_db_username}, database connection values"
   kms_key_id  = data.aws_kms_alias.secretsmanager.id
+
+  # Delete at once so the proxy can be re-enabled; the password lives in Terraform
+  recovery_window_in_days = 0
 }
 
 resource "aws_secretsmanager_secret_version" "gitlab_db" {
-  secret_id = aws_secretsmanager_secret.gitlab_db.id
+  count = var.create_gitlab_db_proxy ? 1 : 0
+
+  secret_id = aws_secretsmanager_secret.gitlab_db[0].id
   secret_string = jsonencode({
     username = local.gitlab_db_username
     password = random_password.gitlab_db_password.result
   })
 }
 
+moved {
+  from = aws_secretsmanager_secret.gitlab_db
+  to   = aws_secretsmanager_secret.gitlab_db[0]
+}
+
+moved {
+  from = aws_secretsmanager_secret_version.gitlab_db
+  to   = aws_secretsmanager_secret_version.gitlab_db[0]
+}
 
 module "gitlab_db_proxy" {
   source  = "terraform-aws-modules/rds-proxy/aws"
   version = "4.0.0"
+
+  create = var.create_gitlab_db_proxy
 
   name                   = "spack-gitlab${local.suffix}"
   iam_role_name          = "spack-gitlab${local.suffix}-db-proxy-role"
@@ -117,12 +139,12 @@ module "gitlab_db_proxy" {
   vpc_security_group_ids = [module.gitlab_db_proxy_sg.security_group_id]
 
   auth = {
-    (aws_secretsmanager_secret.gitlab_db.name) = {
+    for s in aws_secretsmanager_secret.gitlab_db : s.name => {
       auth_scheme               = "SECRETS"
       client_password_auth_type = "POSTGRES_SCRAM_SHA_256"
-      description               = aws_secretsmanager_secret.gitlab_db.description
+      description               = s.description
       iam_auth                  = "DISABLED"
-      secret_arn                = aws_secretsmanager_secret.gitlab_db.arn
+      secret_arn                = s.arn
     }
   }
 
@@ -137,6 +159,8 @@ module "gitlab_db_proxy" {
 module "gitlab_db_proxy_sg" {
   source  = "terraform-aws-modules/security-group/aws"
   version = "5.2.0"
+
+  create = var.create_gitlab_db_proxy
 
   name        = "spack-gitlab${local.suffix}-rds-proxy-sg"
   description = "GitLab ${var.deployment_name} PostgreSQL RDS Proxy security group"
@@ -177,7 +201,7 @@ resource "kubectl_manifest" "gitlab_secrets" {
       values.yaml: |
         global:
           psql:
-            host: "${module.gitlab_db_proxy.proxy_endpoint}"
+            host: "${var.create_gitlab_db_proxy ? module.gitlab_db_proxy.proxy_endpoint : module.gitlab_db.db_instance_address}"
   YAML
 }
 

@@ -12,6 +12,11 @@ module "spack_aws_k8s" {
   gitlab_redis_instance_class = "cache.t4g.small"
 
   cdash_db_instance_class = "db.t4g.small"
+
+  # Staging needs no HA
+  single_nat_gateway              = true
+  gitlab_redis_num_cache_clusters = 1
+  create_gitlab_db_proxy          = false
 }
 
 module "spack_flux" {

@@ -54,6 +54,29 @@ variable "gitlab_redis_instance_class" {
   type        = string
 }
 
+variable "gitlab_redis_num_cache_clusters" {
+  description = "Number of GitLab Redis nodes, one per AZ. 1 disables failover."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.gitlab_redis_num_cache_clusters >= 1 && var.gitlab_redis_num_cache_clusters <= 4
+    error_message = "gitlab_redis_num_cache_clusters must be between 1 and 4."
+  }
+}
+
+variable "create_gitlab_db_proxy" {
+  description = "Put an RDS Proxy in front of the GitLab database. If false, GitLab connects directly. After changing, reconcile the gitlab HelmRelease so pods pick up the new host."
+  type        = bool
+  default     = true
+}
+
+variable "single_nat_gateway" {
+  description = "Use one NAT gateway for the VPC instead of one per AZ."
+  type        = bool
+  default     = false
+}
+
 variable "cdash_db_instance_class" {
   description = "AWS RDS DB instance class for the Spack CDash PostgreSQL database."
   type        = string
