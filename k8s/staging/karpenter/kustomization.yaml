@@ -58,3 +58,15 @@ patches:
       - op: replace
         path: /spec/template/spec/requirements/5/values
         value: ["us-west-2a", "us-west-2b", "us-west-2c", "us-west-2d"]
+
+  # Staging gitaly fits a 2 vCPU / 8 GiB node
+  - target:
+      kind: NodePool
+      name: gitaly
+    patch: |-
+      - op: test
+        path: /spec/template/spec/requirements/0/key
+        value: node.kubernetes.io/instance-type
+      - op: replace
+        path: /spec/template/spec/requirements/0/values
+        value: ["m5.large", "m6i.large", "m7i.large"]
