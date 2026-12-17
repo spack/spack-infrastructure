@@ -15,6 +15,10 @@ on:
       - analytics/**
       - images/**
       - .github/workflows/custom_docker_builds.yml
+      # A pull request also builds the images whose smoke test changed, and every image if
+      # the matrix script changed (see the script for why this isn't done on a push)
+      - .github/images.yml
+      - .github/scripts/get_custom_image_build_matrix.sh
 
 jobs:
   check-modified-dirs:
@@ -37,7 +41,7 @@ jobs:
           COMMITS: ${{ toJSON(github.event.commits) }}
 
 
-  build:
+  build-and-test:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -64,6 +68,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
           logout: false
+
+      # A multi-platform image can't be loaded into the local Docker daemon, so first build
+      # the image for just the runner's own platform, to be able to run it. The builder
+      # caches these layers, so the multi-platform build below doesn't build them again.
+      - name: Build ${{ matrix.docker-image }} for testing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ${{ matrix.docker-image }}
+          file: ${{ matrix.docker-image }}/Dockerfile
+          load: true
+          tags: smoke-test
+
+      # The tests are defined per image, in .github/images.yml
+      - name: Smoke test ${{ matrix.docker-image }}
+        working-directory: ${{ matrix.docker-image }}
+        # None of the tests should take more than a few seconds, so this is only to stop one that hangs
+        timeout-minutes: 10
+        env:
+          IMAGE: smoke-test
+          IMAGE_PATH: ${{ matrix.docker-image }}
+        run: |
+          SMOKE_TEST=$(yq '.images[] | select(.path == strenv(IMAGE_PATH)) | .test // ""' "$GITHUB_WORKSPACE/.github/images.yml")
+          if [ -z "$SMOKE_TEST" ]; then
+            echo "::error::No smoke test defined for this image, add a 'test' to its entry in .github/images.yml"
+            exit 1
+          fi
+
+          bash -euxo pipefail -c "$SMOKE_TEST"
 
       - name: Build ${{ (github.ref == 'refs/heads/main' && 'and push ') || '' }}${{ matrix.docker-image }}
         id: docker-build-push
