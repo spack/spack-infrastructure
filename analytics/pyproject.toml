@@ -34,7 +34,7 @@ dependencies = [
     "django-girder-utils==0.13.1",
     "django-ninja==1.8.0",
     "django-s3-file-field[minio]==1.1.0",
-    "django==5.2.18",
+    "django==5.2.20",
     "gunicorn==26.2.0",
     "sentry-sdk[django,pure_eval]==2.78.0",
     "rich==15.0.0",
