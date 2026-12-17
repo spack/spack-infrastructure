@@ -10,11 +10,11 @@
 #          A pull request that changes a test also builds that image, to run the new test.
 images:
   - path: ./images/gh-gl-sync
-    image: ghcr.io/spack/ci-bridge:0.0.60
+    image: ghcr.io/spack/ci-bridge:0.0.61
     test: docker run --rm "$IMAGE" --help
 
   - path: ./images/ci-key-clear
-    image: ghcr.io/spack/ci-key-clear:0.0.9
+    image: ghcr.io/spack/ci-key-clear:0.0.10
     # The script has no arguments and goes straight to AWS, so only import it
     test: docker run --rm --entrypoint python "$IMAGE" -c 'import delete_aws_admin_access_keys'
 
@@ -36,11 +36,11 @@ images:
     test: docker run --rm -e GITLAB_TOKEN=smoke-test "$IMAGE" --help
 
   - path: ./images/gitlab-delete-stale-branches
-    image: ghcr.io/spack/gitlab-delete-stale-branches:0.0.5
+    image: ghcr.io/spack/gitlab-delete-stale-branches:0.0.6
     test: docker run --rm -e GITLAB_TOKEN=smoke-test "$IMAGE" --help
 
   - path: ./images/gitlab-skipped-pipelines
-    image: ghcr.io/spack/gitlab-skipped-pipelines:0.0.6
+    image: ghcr.io/spack/gitlab-skipped-pipelines:0.0.7
     test: docker run --rm -e GITLAB_TOKEN=smoke-test "$IMAGE" --help
 
   - path: ./images/notary
@@ -56,21 +56,21 @@ images:
       '
 
   - path: ./images/python-aws-bash
-    image: ghcr.io/spack/python-aws-bash:0.0.6
+    image: ghcr.io/spack/python-aws-bash:0.0.7
     test: docker run --rm "$IMAGE" -c 'aws --version && python -c "import boto3"'
 
   - path: ./images/snapshot-release-tags
-    image: ghcr.io/spack/snapshot-release-tags:0.0.10
+    image: ghcr.io/spack/snapshot-release-tags:0.0.11
     # The script has no arguments and goes straight to GitLab, so only import it
     test: docker run --rm "$IMAGE" python -c 'import snapshot_release_tags'
 
   - path: ./images/cache-indexer
-    image: ghcr.io/spack/cache-indexer:0.0.9
+    image: ghcr.io/spack/cache-indexer:0.0.10
     # The script has no arguments and goes straight to AWS, so only import it
     test: docker run --rm --entrypoint python "$IMAGE" -c 'import cache_indexer'
 
   - path: ./analytics
-    image: ghcr.io/spack/django:0.5.38
+    image: ghcr.io/spack/django:0.5.39
     # The entrypoint runs the migrations, which needs a database. Bypass it, and instead
     # load the production settings, and every app, model and URL, for both the web server
     # and the celery worker.
@@ -89,7 +89,7 @@ images:
         '
 
   - path: ./images/ci-prune-buildcache
-    image: ghcr.io/spack/ci-prune-buildcache:0.0.16
+    image: ghcr.io/spack/ci-prune-buildcache:0.0.17
     # The entrypoint needs GitLab and AWS, so check each of the commands that it runs
     test: |
       docker run --rm --entrypoint bash "$IMAGE" -c '
@@ -103,7 +103,7 @@ images:
       '
 
   - path: ./images/protected-publish
-    image: ghcr.io/spack/protected-publish:0.0.16
+    image: ghcr.io/spack/protected-publish:0.0.17
     test: |
       docker run --rm "$IMAGE" --help
       # migrate.sh is run from this image too (see migrate_job.yaml)
@@ -120,11 +120,11 @@ images:
       '
 
   - path: ./images/retry-trigger-jobs
-    image: ghcr.io/spack/retry-trigger-jobs:0.0.8
+    image: ghcr.io/spack/retry-trigger-jobs:0.0.9
     test: docker run --rm -e GITLAB_TOKEN=smoke-test "$IMAGE" --help
 
   - path: ./images/runner-node-certificate-controller
-    image: ghcr.io/spack/runner-node-certificate-controller:0.0.7
+    image: ghcr.io/spack/runner-node-certificate-controller:0.0.8
     # The script has no arguments and goes straight to the Kubernetes API, so only import
     # it. No network, since the dependencies are meant to already be in the image.
     test: docker run --rm --network none --entrypoint uv "$IMAGE" run python -c 'import main'
