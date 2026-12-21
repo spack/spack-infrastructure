@@ -18,7 +18,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
         with:
-          version: "0.13.5"
+          version: "0.14.0"
           python-version: "3.13"
 
       - name: Install requirements
@@ -61,7 +61,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
         with:
-          version: "0.13.5"
+          version: "0.14.0"
           python-version: "3.13"
 
       - name: Install requirements
