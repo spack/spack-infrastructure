@@ -12,7 +12,7 @@ jobs:
     - uses: actions/checkout@v6
     - uses: astral-sh/setup-uv@v7
       with:
-        version: "0.13.5"
+        version: "0.14.0"
     - name: dependencies
       run: |
         sudo apt-get update
