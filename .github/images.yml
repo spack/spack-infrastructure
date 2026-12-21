@@ -44,7 +44,7 @@ images:
     test: docker run --rm -e GITLAB_TOKEN=smoke-test "$IMAGE" --help
 
   - path: ./images/notary
-    image: ghcr.io/spack/notary:0.0.5
+    image: ghcr.io/spack/notary:0.0.6
     # No entrypoint: GitLab runs /sign.sh in this image, which needs the signing keys
     test: |
       docker run --rm "$IMAGE" bash -c '
