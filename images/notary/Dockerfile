@@ -1,5 +1,4 @@
-FROM alpine:3.15
-MAINTAINER Chris Kotfila <chris.kotfila@kitware.com>
+FROM alpine:3.23
 
 RUN apk add --no-cache \
         bash \
@@ -9,10 +8,11 @@ RUN apk add --no-cache \
         gpg-agent \
         python3 \
         py3-cffi \
-        py3-pip \
-    && pip3 install --upgrade pip \
-    && pip3 install --no-cache-dir \
-        awscli aws-encryption-sdk-cli \
     && rm -rf /var/cache/apk/*
+
+RUN python3 -m venv --system-site-packages /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir \
+        awscli aws-encryption-sdk-cli \
+    && ln -s /opt/venv/bin/aws /opt/venv/bin/aws-encryption-cli /usr/local/bin/
 
 COPY sign.sh /sign.sh

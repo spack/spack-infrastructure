@@ -207,6 +207,17 @@
       matchPackageNames: ["celery"],
       allowedVersions: "!=5.7.0",
     },
+    {
+      // The notary image installs aws-encryption-sdk-cli on Alpine's system
+      // Python. Its latest release (4.3.0) nests mutually exclusive argparse
+      // groups, which Python 3.14 rejects with a ValueError, and Alpine 3.24+
+      // ships only Python 3.14. Hold the base image at the last Alpine with
+      // Python 3.12 until a release of the CLI supports 3.14.
+      matchManagers: ["dockerfile"],
+      matchFileNames: ["images/notary/Dockerfile"],
+      matchPackageNames: ["alpine"],
+      allowedVersions: "<3.24",
+    },
 
     // -------------------------------------------------------------------------
     // Update-type specific handling
