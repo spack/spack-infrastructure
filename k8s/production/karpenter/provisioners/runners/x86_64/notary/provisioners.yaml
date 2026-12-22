@@ -103,5 +103,5 @@ spec:
 
   # Resource limits for this provisioner only
   limits:
-    cpu: 200 # 8 concurrent jobs need about 1 vCPU each, the rest is headroom
-    memory: 1280G # 8 concurrent jobs need about 1.5G each, the rest is headroom
+    cpu: 16 # 4 vCPUs (one xlarge node) * 4 concurrent jobs
+    memory: 64Gi # 16Gi (one xlarge node) * 4 concurrent jobs

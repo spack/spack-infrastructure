@@ -40,7 +40,7 @@ spec:
     gitlabUrl: "https://gitlab.spack.io/"
     unregisterRunners: true
     terminationGracePeriodSeconds: 21600 # six hours
-    concurrent: 8 # must fit within the glr-notary NodePool limits
+    concurrent: 4 # must fit within the glr-notary NodePool limits
     checkInterval: 30
     # preEntrypointScript: |
     #   echo "Hello, from large-pub runner"
