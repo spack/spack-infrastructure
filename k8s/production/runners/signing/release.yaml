@@ -40,7 +40,7 @@ spec:
     gitlabUrl: "https://gitlab.spack.io/"
     unregisterRunners: true
     terminationGracePeriodSeconds: 21600 # six hours
-    concurrent: 20
+    concurrent: 4 # must fit within the glr-notary NodePool limits
     checkInterval: 30
     # preEntrypointScript: |
     #   echo "Hello, from large-pub runner"
@@ -83,10 +83,11 @@ spec:
             privileged = false
             helper_memory_request = "512M"
 
-            cpu_request = "10"
-            cpu_limit = "10"
-            memory_request = "8G"
-            memory_limit = "64G"
+            # Jobs peak at about 1.1 CPUs and 455 MiB, even when checking ~160k manifests
+            cpu_request = "1"
+            cpu_limit = "2"
+            memory_request = "1G"
+            memory_limit = "2G"
             namespace = "pipeline"
             poll_timeout = 600  # ten minutes
             service_account = "notary"
@@ -104,35 +105,7 @@ spec:
             # cap_drop =
 
             [runners.kubernetes.affinity]
-              [runners.kubernetes.affinity.node_affinity]
-
-              # Schedule this pod on any node with x86_64 >= v3
-              [runners.kubernetes.affinity.node_affinity.required_during_scheduling_ignored_during_execution]
-                [[runners.kubernetes.affinity.node_affinity.required_during_scheduling_ignored_during_execution.node_selector_terms]]
-                  [[runners.kubernetes.affinity.node_affinity.required_during_scheduling_ignored_during_execution.node_selector_terms.match_expressions]]
-                      key = "spack.io/x86_64"
-                      operator = "In"
-                      values = ["v3", "v4"]
-                  [[runners.kubernetes.affinity.node_affinity.required_during_scheduling_ignored_during_execution.node_selector_terms.match_expressions]]
-                      key = "spack.io/pipeline"
-                      operator = "Exists"
-
-              # Weight this pod towards x86-64-v3 nodes
-              [[runners.kubernetes.affinity.node_affinity.preferred_during_scheduling_ignored_during_execution]]
-                  weight = 2
-                  [[runners.kubernetes.affinity.node_affinity.preferred_during_scheduling_ignored_during_execution.preference.match_expressions]]
-                    key = "spack.io/x86_64"
-                    operator = "In"
-                    values = ["v3"]
-              [[runners.kubernetes.affinity.node_affinity.preferred_during_scheduling_ignored_during_execution]]
-                  weight = 1
-                  [[runners.kubernetes.affinity.node_affinity.preferred_during_scheduling_ignored_during_execution.preference.match_expressions]]
-                    key = "spack.io/x86_64"
-                    operator = "In"
-                    values = ["v4"]
-
               # Place pod close to other pipeline pods if possible ("pack" the pods tightly)
-              # This takes precedence over the above weights, prioritizing pod packing
               # Docs: https://docs.gitlab.com/runner/executors/kubernetes.html#define-nodes-where-pods-are-scheduled
               [runners.kubernetes.affinity.pod_affinity]
                 [[runners.kubernetes.affinity.pod_affinity.preferred_during_scheduling_ignored_during_execution]]
@@ -165,7 +138,9 @@ spec:
               "metrics/gitlab_ci_job_stage" = "$CI_JOB_STAGE"
               "metrics/gitlab_ci_commit_ref_name" = "$CI_COMMIT_REF_NAME"
               "metrics/spack_ci_stack_name" = "$SPACK_CI_STACK_NAME"
+            # Only run on the dedicated notary nodes
             [runners.kubernetes.node_selector]
+              "spack.io/notary" = "true"
               "kubernetes.io/arch" = "amd64"
 
             [[runners.kubernetes.volumes.secret]]

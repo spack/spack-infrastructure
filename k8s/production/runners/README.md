@@ -51,4 +51,4 @@ instead of 404, which spack's read paths treat as "not found".
 
 ## Signing Runners
 
-The `signing` runners use either `x86_64_v3` or `x86_64_v4` Linux machines.
+The `signing` runners only use the dedicated `x86_64_v3` Linux nodes from the `glr-notary` NodePool.
