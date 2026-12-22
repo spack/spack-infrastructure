@@ -115,5 +115,5 @@ spec:
 
   # Resource limits for this provisioner only
   limits:
-    cpu: 200 # 10 vCPUs * 20 concurrent jobs (1 runner, 1 replica)
-    memory: 1280G # 64G * 20 concurrent jobs (1 runner, 1 replica)
+    cpu: 200 # 8 concurrent jobs need about 1 vCPU each, the rest is headroom
+    memory: 1280G # 8 concurrent jobs need about 1.5G each, the rest is headroom
