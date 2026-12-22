@@ -24,6 +24,8 @@ spec:
 
       # Only provision nodes from certain instance families that have been verified
       # to support x86_64_v3 by archspec.
+      # Excludes burstable (t*) and memory-optimized (r*) families, and m5a, which is
+      # about half as fast at signing.
       - key: "karpenter.k8s.aws/instance-family"
         operator: In
         values:
@@ -35,24 +37,10 @@ spec:
           - "c6i"
           - "m4"
           - "m5"
-          - "m5a"
           - "m5n"
           - "m5zn"
           - "m6a"
           - "m6i"
-          - "r4"
-          - "r5"
-          - "r5a"
-          - "r5b"
-          - "r5n"
-          - "r6a"
-          - "r6i"
-          - "t2"
-          - "t3"
-          - "t3a"
-          - "x1e"
-          - "x2iedn"
-          - "x2iezn"
 
       # Instance Size
       - key: "karpenter.k8s.aws/instance-size"
