@@ -6,6 +6,7 @@ resources:
 - ../../production/karpenter/provisioners/runners/x86_64/v2/provisioners.yaml
 - ../../production/karpenter/provisioners/runners/x86_64/v3/provisioners.yaml
 - ../../production/karpenter/provisioners/runners/x86_64/v4/provisioners.yaml
+- ../../production/karpenter/provisioners/runners/x86_64/notary/provisioners.yaml
 - ../../production/karpenter/provisioners/runners/windows/x86_64/v2/provisioner.yaml
 - ../../production/karpenter/provisioners/gitlab/provisioner.yaml
 - ../../production/karpenter/provisioners/gitaly/provisioner.yaml
@@ -31,6 +32,17 @@ patches:
       kind: NodePool
       name: glr-x86-64-v4
     patch: |-
+      - op: replace
+        path: /spec/template/spec/requirements/3/values
+        value: ["us-west-2a", "us-west-2b", "us-west-2c", "us-west-2d"]
+
+  - target:
+      kind: NodePool
+      name: glr-notary
+    patch: |-
+      - op: test
+        path: /spec/template/spec/requirements/3/key
+        value: topology.kubernetes.io/zone
       - op: replace
         path: /spec/template/spec/requirements/3/values
         value: ["us-west-2a", "us-west-2b", "us-west-2c", "us-west-2d"]
