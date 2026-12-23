@@ -84,12 +84,7 @@ prune_stack "develop_keeplist.txt"
 
 echo "Pruning PR Mirrors"
 
-pr_dry_run_args=()
-if [[ "${PRUNE_DRY_RUN}" == "true" ]]; then
-  pr_dry_run_args=(--dryrun)
-fi
-
-python3 ${SCRIPT_DIR}/prune_pr_mirrors.py "${pr_dry_run_args[@]}" \
+python3 ${SCRIPT_DIR}/prune_pr_mirrors.py "${dry_run_args[@]}" \
   -r "spack/spack" \
   -r "spack/spack-packages" \
   -b "${PR_BUILDCACHE_BUCKET}"
