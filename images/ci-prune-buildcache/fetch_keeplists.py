@@ -35,6 +35,10 @@ class PackagesProjectError(Exception):
     """No specs were found in the packages project's recent pipelines."""
 
 
+class CoreProjectError(Exception):
+    """The specs used by the core project's pipelines could not be determined."""
+
+
 def past_date(value: str) -> datetime:
     """Parse a --*-since value (e.g. '14 days ago' or '2026-10-01') as a UTC datetime.
 
@@ -66,6 +70,20 @@ def list_generate_jobs(pipeline: ProjectPipeline) -> List[Tuple[int, str]]:
         for job in pipeline.jobs.list(iterator=True, scope="success")
         if job.stage == "generate"
     ]
+
+
+def list_child_pipelines(project: Project, pipeline: ProjectPipeline) -> List[ProjectPipeline]:
+    """Return the pipelines in project triggered by a pipeline's bridge jobs."""
+    children = []
+    for bridge in pipeline.bridges.list(iterator=True):
+        child = bridge.downstream_pipeline
+        if not child:
+            continue
+        if child["project_id"] != project.id:
+            print(f"Skipping pipeline {child['id']}: triggered by {pipeline.id} in another project")
+            continue
+        children.append(project.pipelines.get(child["id"], lazy=True))
+    return children
 
 
 def fetch_and_cache_job(
@@ -112,6 +130,12 @@ def main() -> int:
         "--project",
         default="spack/spack-packages",
         help="GitLab project path (e.g., spack/spack-packages)",
+    )
+    parser.add_argument(
+        "--core-project",
+        default="spack/spack",
+        help="GitLab project whose pipelines also push to the mirror, from child pipelines "
+        "(default: %(default)s)",
     )
     parser.add_argument(
         "--ref",
@@ -168,6 +192,17 @@ def main() -> int:
     # Collect rolling window pipelines first
     pipelines = list_recent_pipelines(project, args.ref, pipelines_since)
 
+    # Core pipelines push to the same mirror. A core change can alter hashes, so their
+    # specs may not be in any packages pipeline. Child pipelines run the generate jobs.
+    core_project: Project = gl.projects.get(args.core_project)
+    core_parents = list_recent_pipelines(core_project, args.ref, pipelines_since)
+    with ThreadPoolExecutor(max_workers=args.max_workers) as executor:
+        core_children = list(
+            executor.map(lambda p: list_child_pipelines(core_project, p), core_parents)
+        )
+    core_pipelines = [p for children in core_children for p in children]
+    print(f"Found {len(core_pipelines)} child pipelines of {len(core_parents)} {args.core_project} pipelines")
+
     # Collect snapshots that have not yet expired. Each snapshot ref points at the commit
     # of a successful develop pipeline (see images/snapshot-release-tags), which may have
     # finished days before the snapshot was taken, so look pipelines up by sha.
@@ -215,28 +250,33 @@ def main() -> int:
 
     # Find every successful generate job, then fetch their lockfiles. Each step uses a
     # single pool, so at most --max-workers requests go to GitLab at a time.
-    all_pipelines = pipelines + snapshot_pipelines
-    generate_jobs = []  # (pipeline id, job id, job name)
+    all_pipelines = (
+        [(project, p) for p in pipelines + snapshot_pipelines]
+        + [(core_project, p) for p in core_pipelines]
+    )
+    generate_jobs = []  # (project, pipeline id, job id, job name)
     with ThreadPoolExecutor(max_workers=args.max_workers) as executor:
         future_to_pipeline = {
-            executor.submit(list_generate_jobs, pipeline): pipeline
-            for pipeline in all_pipelines
+            executor.submit(list_generate_jobs, pipeline): (proj, pipeline)
+            for proj, pipeline in all_pipelines
         }
         for future in as_completed(future_to_pipeline):
-            pipeline = future_to_pipeline[future]
+            proj, pipeline = future_to_pipeline[future]
             jobs = future.result()
             print(f"Pipeline {pipeline.id}: {len(jobs)} generate jobs")
-            generate_jobs.extend((pipeline.id, job_id, job_name) for job_id, job_name in jobs)
+            generate_jobs.extend(
+                (proj, pipeline.id, job_id, job_name) for job_id, job_name in jobs
+            )
 
     print(f"Fetching lockfiles for {len(generate_jobs)} generate jobs...")
     all_keep_hashes = set()
-    hash_counts: Dict[int, int] = {pipeline.id: 0 for pipeline in all_pipelines}
+    hash_counts: Dict[int, int] = {pipeline.id: 0 for _, pipeline in all_pipelines}
     with ThreadPoolExecutor(max_workers=args.max_workers) as executor:
         future_to_job = {
             executor.submit(
-                fetch_and_cache_job, project, job_id, job_name, output_dir / ".tmp"
+                fetch_and_cache_job, proj, job_id, job_name, output_dir / ".tmp"
             ): pipeline_id
-            for pipeline_id, job_id, job_name in generate_jobs
+            for proj, pipeline_id, job_id, job_name in generate_jobs
         }
 
         for future in as_completed(future_to_job):
@@ -256,6 +296,18 @@ def main() -> int:
     if not any(hash_counts[p.id] for p in pipelines):
         raise PackagesProjectError(
             f"No specs found in {len(pipelines)} {args.project} pipelines; "
+            "aborting to avoid pruning their specs"
+        )
+
+    # Check each one, so that older pipelines can't hide a change in how CI is set up
+    no_specs = [
+        parent.id
+        for parent, children in zip(core_parents, core_children)
+        if parent.status == "success" and not any(hash_counts[p.id] for p in children)
+    ]
+    if no_specs:
+        raise CoreProjectError(
+            f"No specs found in successful {args.core_project} pipelines {no_specs}; "
             "aborting to avoid pruning their specs"
         )
 
