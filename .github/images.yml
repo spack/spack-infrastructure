@@ -70,7 +70,7 @@ images:
     test: docker run --rm --entrypoint python "$IMAGE" -c 'import cache_indexer'
 
   - path: ./analytics
-    image: ghcr.io/spack/django:0.5.40
+    image: ghcr.io/spack/django:0.5.41
     # The entrypoint runs the migrations, which needs a database. Bypass it, and instead
     # load the production settings, and every app, model and URL, for both the web server
     # and the celery worker.
