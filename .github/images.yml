@@ -89,7 +89,7 @@ images:
         '
 
   - path: ./images/ci-prune-buildcache
-    image: ghcr.io/spack/ci-prune-buildcache:0.0.17
+    image: ghcr.io/spack/ci-prune-buildcache:0.0.18
     # The entrypoint needs GitLab and AWS, so check each of the commands that it runs
     test: |
       docker run --rm --entrypoint bash "$IMAGE" -c '
