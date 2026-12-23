@@ -69,6 +69,30 @@ echo "Adding mirror ${mirror}..."
 spack mirror add "${mirror}" "${buildcache_url}"
 echo "Adding mirror ${mirror}... done!"
 
+# Regenerate each stack's view index before pruning, so that no view index still
+# references specs that are about to be deleted from the mirror. update_views.py
+# also empties the view indices of expired snapshots and of stacks no longer built
+# in CI.
+stack_dirs=()
+for stack_dir in stacks/*/; do
+  [[ -d "$stack_dir" ]] || continue
+  stack_dirs+=("$stack_dir")
+done
+
+# No stacks means no successful generate jobs in the window; pruning with that
+# keeplist would delete nearly everything, so stop here instead.
+if (( ${#stack_dirs[@]} == 0 )); then
+  echo "No stacks found in the last ${since_days} days; aborting to avoid over-pruning" >&2
+  exit 1
+fi
+
+echo "Updating view indices for ${#stack_dirs[@]} stacks..."
+# Keep --debug here and for prune.py: without it, spack catches errors before Sentry sees them
+spack --debug python update_views.py --mirror "${mirror}" --keeplist "${keeplist_file}" \
+  --snapshot-views snapshot_views.json "${dry_run_args[@]}" "${stack_dirs[@]}"
+echo "Updating view indices for ${#stack_dirs[@]} stacks... done!"
+echo ""
+
 echo "Start pruning process for buildcache"
 # Store keeplist in S3 for potential future debugging
 aws s3 cp ${keeplist_file} s3://spack-logs/pruning/${now}/${keeplist_file}

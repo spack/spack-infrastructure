@@ -96,6 +96,7 @@ images:
         set -e
         bash -n entrypoint.sh
         . /app/spack/share/spack/setup-env.sh
+        spack python update_views.py --help
         spack python prune.py --help
         python3 fetch_keeplists.py --help
         python3 prune_pr_mirrors.py --help

@@ -6,6 +6,7 @@ import github
 import gitlab
 import json
 import os
+import shutil
 import sys
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -88,16 +89,17 @@ def list_child_pipelines(project: Project, pipeline: ProjectPipeline) -> List[Pr
 
 def fetch_and_cache_job(
     project: Project, job_id: int, job_name: str, tmpdir: Path
-) -> Set[str]:
+) -> Tuple[str, Path, Set[str]]:
     """Fetch a generate job's spack.lock artifact, or reuse the copy cached in tmpdir.
 
-    Returns its concrete spec hashes (empty if the job has no stack name). Parsed
-    lockfiles are large, and the caller's futures keep every result alive.
+    Returns the stack name, the lockfile's path and its concrete spec hashes (empty if
+    the job has no stack name). Parsed lockfiles are large, and the caller's futures keep
+    every result alive.
     """
     stack_name = job_name.replace("-generate", "")
     if not stack_name:
         print(f"Skipping: {job_id}: {job_name}")
-        return set()
+        return "", tmpdir, set()
 
     job = project.jobs.get(job_id, lazy=True)
     stack_env_dir = (tmpdir / f"{stack_name}/{job.id}/").resolve()
@@ -114,7 +116,7 @@ def fetch_and_cache_job(
         with lockfile.open("r") as fd:
             lock = json.load(fd)
 
-    return set(lock["concrete_specs"])
+    return stack_name, lockfile, set(lock["concrete_specs"])
 
 
 def main() -> int:
@@ -190,7 +192,7 @@ def main() -> int:
     )
 
     # Collect rolling window pipelines first
-    pipelines = list_recent_pipelines(project, args.ref, pipelines_since)
+    pipelines = [(p, True) for p in list_recent_pipelines(project, args.ref, pipelines_since)]
 
     # Core pipelines push to the same mirror. A core change can alter hashes, so their
     # specs may not be in any packages pipeline. Child pipelines run the generate jobs.
@@ -200,7 +202,7 @@ def main() -> int:
         core_children = list(
             executor.map(lambda p: list_child_pipelines(core_project, p), core_parents)
         )
-    core_pipelines = [p for children in core_children for p in children]
+    core_pipelines = [(p, True) for children in core_children for p in children]
     print(f"Found {len(core_pipelines)} child pipelines of {len(core_parents)} {args.core_project} pipelines")
 
     # Collect snapshots that have not yet expired. Each snapshot ref points at the commit
@@ -208,6 +210,7 @@ def main() -> int:
     # finished days before the snapshot was taken, so look pipelines up by sha.
     # Snapshot views are named after their ref, e.g. snapshots/develop-YYYY-MM-DD.
     snapshot_views: Dict[str, List[str]] = {}  # sha -> view names
+    unexpired_views = []
     if GITHUB_TOKEN:
         gh = github.Github(auth=github.Auth.Token(GITHUB_TOKEN))
     else:
@@ -220,14 +223,15 @@ def main() -> int:
         view = ref.ref.removeprefix("refs/")
         date = view.split("/")[-1].split("-", 1)[-1]
         if date == "latest":
-            # Not dated, so it can't be checked for expiry
+            # Not dated; update_views.py checks the specs its view lists instead
             continue
         snapshot_date = datetime.strptime(date, "%Y-%m-%d")
         snapshot_date = snapshot_date.replace(tzinfo = timezone.utc)
         if snapshot_date >= snapshots_since:
+            unexpired_views.append(view)
             snapshot_views.setdefault(ref.object.sha, []).append(view)
 
-    window_ids = {p.id for p in pipelines}
+    window_ids = {p.id for p, _ in pipelines}
     snapshot_pipeline_ids: Dict[str, List[int]] = {}  # sha -> pipeline ids
     snapshot_pipelines = []
     for sha, views in snapshot_views.items():
@@ -241,7 +245,7 @@ def main() -> int:
             )
         snapshot_pipeline_ids[sha] = [p.id for p in found]
         # Pipelines already in the rolling window are processed there
-        snapshot_pipelines.extend(p for p in found if p.id not in window_ids)
+        snapshot_pipelines.extend((p, False) for p in found if p.id not in window_ids)
 
     print(
         f"Found {len(pipelines)} pipelines and {len(snapshot_pipelines)} additional "
@@ -251,39 +255,54 @@ def main() -> int:
     # Find every successful generate job, then fetch their lockfiles. Each step uses a
     # single pool, so at most --max-workers requests go to GitLab at a time.
     all_pipelines = (
-        [(project, p) for p in pipelines + snapshot_pipelines]
-        + [(core_project, p) for p in core_pipelines]
+        [(project, p, in_views) for p, in_views in pipelines + snapshot_pipelines]
+        + [(core_project, p, in_views) for p, in_views in core_pipelines]
     )
-    generate_jobs = []  # (project, pipeline id, job id, job name)
+    # in_views: whether the pipeline's specs go into the stack view indices (only
+    # rolling-window pipelines; snapshot-only pipelines just add to the keep list)
+    generate_jobs = []  # (project, pipeline id, job id, job name, in_views)
     with ThreadPoolExecutor(max_workers=args.max_workers) as executor:
         future_to_pipeline = {
-            executor.submit(list_generate_jobs, pipeline): (proj, pipeline)
-            for proj, pipeline in all_pipelines
+            executor.submit(list_generate_jobs, pipeline): (proj, pipeline, in_views)
+            for proj, pipeline, in_views in all_pipelines
         }
         for future in as_completed(future_to_pipeline):
-            proj, pipeline = future_to_pipeline[future]
+            proj, pipeline, in_views = future_to_pipeline[future]
             jobs = future.result()
             print(f"Pipeline {pipeline.id}: {len(jobs)} generate jobs")
             generate_jobs.extend(
-                (proj, pipeline.id, job_id, job_name) for job_id, job_name in jobs
+                (proj, pipeline.id, job_id, job_name, in_views) for job_id, job_name in jobs
             )
 
     print(f"Fetching lockfiles for {len(generate_jobs)} generate jobs...")
     all_keep_hashes = set()
-    hash_counts: Dict[int, int] = {pipeline.id: 0 for _, pipeline in all_pipelines}
+    hash_counts: Dict[int, int] = {pipeline.id: 0 for _, pipeline, _ in all_pipelines}
+    # Each stack's hashes and lockfiles from the rolling window, for its view index
+    stack_hashes: Dict[str, Set[str]] = {}
+    stack_lockfiles: Dict[str, List[Path]] = {}
     with ThreadPoolExecutor(max_workers=args.max_workers) as executor:
         future_to_job = {
             executor.submit(
                 fetch_and_cache_job, proj, job_id, job_name, output_dir / ".tmp"
-            ): pipeline_id
-            for proj, pipeline_id, job_id, job_name in generate_jobs
+            ): (pipeline_id, in_views)
+            for proj, pipeline_id, job_id, job_name, in_views in generate_jobs
         }
 
         for future in as_completed(future_to_job):
-            pipeline_id = future_to_job[future]
-            hashes = future.result()
+            pipeline_id, in_views = future_to_job[future]
+            stack_name, lockfile, hashes = future.result()
+            if not hashes:
+                continue
+
             hash_counts[pipeline_id] += len(hashes)
             all_keep_hashes.update(hashes)
+
+            if in_views:
+                seen = stack_hashes.setdefault(stack_name, set())
+                # Skip lockfiles that add nothing new, so there are fewer to load later
+                if not hashes <= seen:
+                    seen.update(hashes)
+                    stack_lockfiles.setdefault(stack_name, []).append(lockfile)
 
     for sha, ids in snapshot_pipeline_ids.items():
         if not any(hash_counts.get(i) for i in ids):
@@ -293,14 +312,14 @@ def main() -> int:
                 "aborting to avoid pruning its specs"
             )
 
-    if not any(hash_counts[p.id] for p in pipelines):
+    if not any(hash_counts[p.id] for p, _ in pipelines):
         raise PackagesProjectError(
             f"No specs found in {len(pipelines)} {args.project} pipelines; "
             "aborting to avoid pruning their specs"
         )
 
     # Check each one, so that older pipelines can't hide a change in how CI is set up
-    no_specs = [p.id for p in pipelines if p.status == "success" and not hash_counts[p.id]]
+    no_specs = [p.id for p, _ in pipelines if p.status == "success" and not hash_counts[p.id]]
     if no_specs:
         raise PackagesProjectError(
             f"No specs found in successful {args.project} pipelines {no_specs}; "
@@ -318,6 +337,21 @@ def main() -> int:
             "aborting to avoid pruning their specs"
         )
 
+    # Start from an empty directory: entrypoint.sh treats every directory in it as an
+    # active stack, so one left by an earlier run would keep a retired stack alive
+    stacks_dir = output_dir / "stacks"
+    shutil.rmtree(stacks_dir, ignore_errors=True)
+    stacks_dir.mkdir(parents=True)
+    for stack_name, lockfiles in stack_lockfiles.items():
+        for lockfile in lockfiles:
+            # Each lockfile's directory is named after its job
+            env_dir = stacks_dir / stack_name / lockfile.parent.name
+            env_dir.mkdir(parents=True)
+            # spack only accepts a directory with a spack.yaml as an environment
+            (env_dir / "spack.yaml").write_text("spack: {}\n")
+            (env_dir / "spack.lock").symlink_to(lockfile)
+    print(f"Environments for {len(stack_lockfiles)} stack views written to {stacks_dir.as_posix()}")
+
     print(
         f"\nProcessed {len(all_pipelines)} pipelines",
     )
@@ -330,6 +364,12 @@ def main() -> int:
         for hash_val in sorted(all_keep_hashes):
             fd.write(f"{hash_val}\n")
     print(f"Keep list written to {keep_list_f.as_posix()}")
+
+    # Unexpired snapshot views, which update_views.py leaves alone
+    snapshot_views_f = output_dir / "snapshot_views.json"
+    with snapshot_views_f.open("w") as fd:
+        json.dump({"unexpired": sorted(unexpired_views)}, fd, indent=2)
+    print(f"Snapshot views written to {snapshot_views_f.as_posix()}")
 
     return 0
 
