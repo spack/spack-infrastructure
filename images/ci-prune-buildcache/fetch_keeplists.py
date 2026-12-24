@@ -32,7 +32,7 @@ class SnapshotError(Exception):
 
 
 class PackagesProjectError(Exception):
-    """No specs were found in the packages project's recent pipelines."""
+    """The specs used by the packages project's pipelines could not be determined."""
 
 
 class CoreProjectError(Exception):
@@ -300,6 +300,13 @@ def main() -> int:
         )
 
     # Check each one, so that older pipelines can't hide a change in how CI is set up
+    no_specs = [p.id for p in pipelines if p.status == "success" and not hash_counts[p.id]]
+    if no_specs:
+        raise PackagesProjectError(
+            f"No specs found in successful {args.project} pipelines {no_specs}; "
+            "aborting to avoid pruning their specs"
+        )
+
     no_specs = [
         parent.id
         for parent, children in zip(core_parents, core_children)
