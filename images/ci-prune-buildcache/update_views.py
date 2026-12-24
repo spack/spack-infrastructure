@@ -10,8 +10,9 @@ It also empties the view index of every view that should no longer reference
 specs in the mirror, so that pruning cannot leave it pointing at deleted
 binaries (views that are already empty are left alone).
 
-Before writing anything, it stops if any index in the mirror is in a format newer
-than this spack writes (see check_index_formats).
+Before writing anything, it stops if the mirror has another build cache layout (see
+check_layouts), or an index format that this spack doesn't know or that something else
+still writes (see check_index_formats).
 
 Views it empties: any that isn't a stack in this run or an unexpired snapshot listed in
 --snapshot-views, if it lists a spec that the prune will delete (see view_status).
@@ -37,14 +38,20 @@ import spack.config
 import spack.paths
 import spack.spec
 import spack.stage
+import spack.util.url as url_util
 import spack.util.web as web_util
 from spack.enums import InstallRecordStatus
 from spack.mirrors.utils import require_mirror_name
+from spack.url_buildcache import BlobRecord
 from spack.util import tty
 
 
+class LayoutError(Exception):
+    """The mirror has a build cache layout other than the one this spack prunes."""
+
+
 class IndexFormatError(Exception):
-    """An index in the mirror is in a format this spack can't write."""
+    """An index in the mirror is in a format this spack doesn't keep up to date."""
 
 
 sentry_sdk.init(
@@ -154,8 +161,33 @@ def is_empty_index(url: str, view: str, empty_checksum: str) -> bool:
     return checksums == [empty_checksum]
 
 
-def check_index_formats(url: str, views: Dict[str, float]) -> None:
-    """Stop if any index in the mirror is in a format this spack doesn't know.
+def check_layouts(url: str) -> None:
+    """Stop if the mirror has a build cache layout other than the one this spack uses.
+
+    Layouts can share the blobs/ directory, but spack's orphan pruning only reads the
+    manifests of its own layout, so it would delete every blob that only another layout
+    references. Updating the pruner's spack doesn't help: it would then delete the blobs
+    of the old layout instead.
+    """
+    current = bindist.CURRENT_BUILD_CACHE_LAYOUT_VERSION
+    # Probe by number, since spack can only list a mirror's directories by listing every
+    # object. Layouts before v3 have no v<N>/ directory or shared blobs.
+    others = [
+        f"v{n}"
+        for n in range(3, current + 10)
+        if n != current and web_util.list_url(url_util.join(url, f"v{n}"), recursive=True)
+    ]
+    if others:
+        raise LayoutError(
+            f"Build cache layouts {', '.join(others)} found in {url}, but this spack only "
+            f"prunes v{current} and would delete blobs they use; aborting before writing "
+            "any index."
+        )
+
+
+def check_index_formats(url: str, views: Dict[str, float], older_since: float) -> None:
+    """Stop if any index in the mirror is in a format this spack doesn't keep up to date:
+    one it doesn't know, or an older one written after older_since.
 
     Writing an index only replaces the index in the format this spack writes; an
     index in another format is kept (spack/spack#53094), and newer clients read
@@ -163,19 +195,37 @@ def check_index_formats(url: str, views: Dict[str, float]) -> None:
     this one, that newer index would keep listing every spec this run prunes, for
     every client that reads it. So this spack's index format must be at least as new as
     CI's.
+
+    The same goes for an older format that some CI still writes, and so still reads.
+    Older indices that nothing writes any more are ignored.
     """
     known = buildcache_class().component_to_media_types(bindist.BuildcacheComponent.INDEX)
     unknown = {}
+    in_use = []
     for view in sorted(views):
-        types = sorted({record["mediaType"] for record in index_records(url, view)} - set(known))
+        records = index_records(url, view)
+        types = sorted({record["mediaType"] for record in records} - set(known))
         if types:
             unknown[view or "(top-level)"] = types
+        for record in records:
+            if record["mediaType"] not in known[1:]:
+                continue
+            blob_url = buildcache_class().get_blob_url(url, BlobRecord.from_dict(record))
+            stat = web_util.stat_url(blob_url)
+            if stat is not None and stat[1] > older_since:
+                in_use.append(f"{view or '(top-level)'}: {record['mediaType']}")
     if unknown:
         details = "; ".join(f"{view}: {', '.join(types)}" for view, types in unknown.items())
         raise IndexFormatError(
             f"Index formats unknown to this spack (which writes {known[0]}) found in {url}: "
             f"{details}. Update the spack commit in images/ci-prune-buildcache/Dockerfile "
             "to one that writes the newest format; aborting before writing any index."
+        )
+    if in_use:
+        raise IndexFormatError(
+            f"Index formats older than this spack writes ({known[0]}) were written recently "
+            f"in {url}: {'; '.join(in_use)}. Pruning would leave them listing deleted specs; "
+            "aborting before writing any index."
         )
 
 
@@ -239,6 +289,13 @@ if __name__ == "__main__":
         help="JSON file listing the unexpired snapshot views (written by fetch_keeplists.py)",
     )
     parser.add_argument(
+        "--since-days",
+        type=int,
+        default=14,
+        help="stop if an index in an older format was written in this many days "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
         "stack_dirs",
         nargs="+",
         type=pathlib.Path,
@@ -249,6 +306,8 @@ if __name__ == "__main__":
 
     mirror = require_mirror_name(args.mirror)
     url = mirror.push_url
+
+    check_layouts(url)
 
     tty.info(f"Listing spec manifests in {url}...")
     manifest_to_mtime, _ = bindist.get_entries_from_cache(
@@ -278,7 +337,7 @@ if __name__ == "__main__":
 
     tty.info(f"Listing view indices in {url}...")
     views = list_view_indices(url)
-    check_index_formats(url, views)
+    check_index_formats(url, views, time.time() - args.since_days * 24 * 60 * 60)
 
     stacks = {stack_dir.name: sorted(stack_dir.iterdir()) for stack_dir in args.stack_dirs}
     for view, envs in stacks.items():

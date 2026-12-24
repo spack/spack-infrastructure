@@ -89,7 +89,7 @@ fi
 echo "Updating view indices for ${#stack_dirs[@]} stacks..."
 # Keep --debug here and for prune.py: without it, spack catches errors before Sentry sees them
 spack --debug python update_views.py --mirror "${mirror}" --keeplist "${keeplist_file}" \
-  --snapshot-views snapshot_views.json "${dry_run_args[@]}" "${stack_dirs[@]}"
+  --snapshot-views snapshot_views.json --since-days "${since_days}" "${dry_run_args[@]}" "${stack_dirs[@]}"
 echo "Updating view indices for ${#stack_dirs[@]} stacks... done!"
 echo ""
 
