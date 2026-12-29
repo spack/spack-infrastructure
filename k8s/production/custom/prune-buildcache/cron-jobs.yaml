@@ -13,6 +13,8 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
+      activeDeadlineSeconds: 43200 # terminate any running job after 12 hours
+      backoffLimit: 0
       template:
         metadata:
           annotations:
