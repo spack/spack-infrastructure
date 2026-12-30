@@ -131,7 +131,7 @@ def list_dirs(s3, bucket: str, prefix: str | None = None) -> Iterable[str]:
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("-n", "--dryrun", action="store_true")
+    parser.add_argument("-n", "--dry-run", dest="dryrun", action="store_true")
     parser.add_argument("-r", "--repo", action="append")
     parser.add_argument("-b", "--bucket", default=PR_BUCKET)
 
@@ -176,9 +176,9 @@ if __name__ == "__main__":
             total_bytes += delete_prefix(s3, args.bucket, p, args.dryrun)
 
     # Only go up to petabytes, anything more than than is concerning
-    unit = ("", "M", "G", "T", "P")
+    unit = ("", "K", "M", "G", "T", "P")
     index = 0
-    while total_bytes > 10240 and index < 4:
+    while total_bytes > 10240 and index < len(unit) - 1:
         index += 1
         total_bytes /= 1024
 

@@ -89,13 +89,14 @@ images:
         '
 
   - path: ./images/ci-prune-buildcache
-    image: ghcr.io/spack/ci-prune-buildcache:0.0.17
+    image: ghcr.io/spack/ci-prune-buildcache:0.0.18
     # The entrypoint needs GitLab and AWS, so check each of the commands that it runs
     test: |
       docker run --rm --entrypoint bash "$IMAGE" -c '
         set -e
         bash -n entrypoint.sh
         . /app/spack/share/spack/setup-env.sh
+        spack python update_views.py --help
         spack python prune.py --help
         python3 fetch_keeplists.py --help
         python3 prune_pr_mirrors.py --help
