@@ -9,11 +9,11 @@ import re
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List
 
 import github
-from github import Github, InputGitAuthor
+from github import Github, GithubException, InputGitAuthor
 from gitlab import Gitlab
 
 from pkg.common import (
@@ -54,6 +54,12 @@ def gl_last_successful_pipeline(project, branch):
         return pipeline[0].sha
 
     return None
+
+
+def get_ref_commit(repo: github.Repository, ref: "github.GitRef") -> github.Commit:
+    if "tags" in ref.ref:
+        ref = py_gh_repo.get_git_tag(ref.object.sha)
+    return py_gh_repo.get_commit(ref.object.sha)
 
 
 def create_or_update_ref(repo, ref: str, sha: str):
@@ -136,7 +142,8 @@ def create_develop_snapshot_ref(py_gh_repo: github.Repository):
 
 def load_stacks(
     branch: str,
-    ref: github.GitRef,
+    ref: str,
+    commit_sha: str,
     workdir: str,
     include_stacks: List[str],
     exclude_stacks: List[str],
@@ -145,7 +152,7 @@ def load_stacks(
 
     Args:
         branch: Branch CI was run.
-        ref: Git ref in remote with CI pipeline run on branch.
+        commit_sha: Git commit sha in remote with CI pipeline run on branch.
         workdir: working dir to write stack environments to.
         include_stacks: Stacks to include when loading from CI. Empty list means all.
         exclude_stacks: Stacks to exclude when loading from CI. Empty list means none.
@@ -158,15 +165,15 @@ def load_stacks(
         gl_project = GL.projects.get(gl_project, lazy=True)
 
     pipeline = gl_project.pipelines.list(
-        get_all=False, per_page=1, sha=ref.object.sha, ref=branch, status="success"
+        get_all=False, per_page=1, sha=commit_sha, ref=branch, status="success"
     )
     if not pipeline:
         LOGGER.warning(
-            f"Skipping {ref.ref}: Could not find corresponding successful pipeline for {branch}"
+            f"Skipping {commit_sha}: Could not find corresponding successful pipeline for {branch}"
         )
         return {}
 
-    LOGGER.info(f"Creating snapshot for: {ref.ref} from {branch} using pipeline {pipeline[0].id}")
+    LOGGER.info(f"Creating snapshot for: {ref} from {branch} using pipeline {pipeline[0].id}")
 
     stacks = {}
     # Get the lockfile artifacts for the generate jobs
@@ -183,7 +190,7 @@ def load_stacks(
             continue
 
         # Write a local env with the job lock file
-        stack_root = os.path.join(workdir, ref.object.sha, stack)
+        stack_root = os.path.join(workdir, commit_sha, stack)
         os.makedirs(stack_root, exist_ok=True)
 
         lock_path = os.path.join(stack_root, "spack.lock")
@@ -219,8 +226,11 @@ def create_snapshot_view(
 
     snapshot_mirror = "snapshot_mirror"
     snapshots = {
-        ref_name: list(stacks.values())
+        ref_name: list(lock for stack, lock in stacks.items() if stack != "tutorial"),
     }
+    # Tutorial is it's own mirror
+    if "tutorial" in stacks:
+        snapshots[ref_name + "%tutorial"] = [stacks["tutorial"]]
 
     if False:
         for stack, stack_env in stacks.items():
@@ -228,19 +238,20 @@ def create_snapshot_view(
             snapshots[stack_snapshot]: [stack_env]
 
     for name in snapshots:
-        snapshot_safename = name.replace("/", "-")
+        view_name, _, submirror = name.partition("%")
+        snapshot_safename = name.replace("/", "-").replace("%", "-")
 
         spack_create_mirror = [
             spack_exe,
             "mirror",
             "add",
             "--name",
-            name,
+            view_name,
             "--signed",
             "--type",
             "binary",
             snapshot_safename,
-            f"s3://{bucket}/{branch}/"
+            f"s3://{bucket}/{branch}/{submirror}"
         ]
 
         # Update the view
@@ -257,7 +268,9 @@ def create_snapshot_view(
             print(spack_view_command)
         else:
             try:
+                subprocess.run([spack_exe, "config", "blame", "mirrors"], check=True)
                 subprocess.run(spack_create_mirror, check=True)
+                subprocess.run([spack_exe, "config", "blame", "mirrors"], check=True)
                 subprocess.run(spack_view_command, check=True)
             finally:
                 # Cleanup the mirror
@@ -383,6 +396,13 @@ if __name__ == "__main__":
         help="Snapshot stacks and tag as a view",
     )
     parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        default=False,
+        help="Snapshot stacks and tag as a view"
+    )
+    parser.add_argument(
         "--view",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -397,6 +417,12 @@ if __name__ == "__main__":
     parser.add_argument("-I", "--include-stack", action="append", help="Stacks to include")
     parser.add_argument("-E", "--exclude-stack", action="append", help="Stacks to exclude")
     parser.add_argument("--workdir", action="store")
+    parser.add_argument(
+        "--cutoff",
+        type=datetime.fromisoformat,
+        default=datetime.now(timezone.utc) - timedelta(weeks=8),
+        help="Cutoff date for snapshots (ie. older than this date is skipped).",
+    )
 
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("boto3").setLevel(logging.ERROR)
@@ -415,6 +441,7 @@ if __name__ == "__main__":
 
     LOGGER.info(f"Github Project: {args.project}")
     LOGGER.info(f"Gitlab Project: {DEFAULT_GITLAB_PROJECT}")
+    LOGGER.info(f"Cutoff: {args.cutoff.isoformat()}")
     LOGGER.info(f"Copy: {args.copy}")
     LOGGER.info(f"View: {args.view}")
     LOGGER.info(f"Create Ref: {args.create_snapshot_ref}")
@@ -436,13 +463,12 @@ if __name__ == "__main__":
         if not os.path.exists(workdir):
             os.makedirs(workdir)
 
-
     if not args.ref:
         args.ref = ["snapshots", "tags"]
 
     snapshot_refs = [ref for match_ref in args.ref for ref in py_gh_repo.get_git_matching_refs(match_ref)]
     if not snapshot_refs:
-        snapshot_refs = [py_gh_repo.get_get_ref(ref)]
+        snapshot_refs = [py_gh_repo.get_git_ref(ref) for ref in args.ref]
 
     LOGGER.info("Creating snapshots for refs: \n\t-" + "\n\t- ".join(ref.ref for ref in snapshot_refs))
 
@@ -455,11 +481,17 @@ if __name__ == "__main__":
 
         LOGGER.info(f"workdir: {tempdir}")
         toplevel_branch = set()
+        publish_tutorial = {}
         for ref in snapshot_refs:
             # /refs/snapshots/develop-12-01-01
             # /refs/tags/v2026.06.0
             # /refs/heads/develop
             _, ref_type, ref_name = ref.ref.split("/", 2)
+
+            commit = get_ref_commit(py_gh_repo, ref)
+            if commit.commit.committer.date < args.cutoff:
+                # Skip this ref...
+                continue
 
             try:
                 # Get the source branch for this tag
@@ -479,12 +511,17 @@ if __name__ == "__main__":
                 if ref_type == "snapshots":
                     ref_name = f"{ref_type}/{ref_name}"
 
-                if args.view and snapshot_view_index_already_exists(args.bucket, branch, ref_name):
+                if not args.force and args.view and snapshot_view_index_already_exists(args.bucket, branch, ref_name):
                     LOGGER.debug(f"Skipping snapshot for {ref_name} as it already exists.")
                     continue
 
                 # Get the stacks from the pipeline
-                stacks = load_stacks(branch, ref, tempdir, args.include_stack, args.exclude_stack)
+                stacks = load_stacks(branch, ref_name, commit.sha, tempdir, args.include_stack, args.exclude_stack)
+
+                # If any of the published snapshots for the root branch contains a tutorial update
+                # The publish the keys and index for the tutorial mirror
+                if not publish_tutorial.get(branch):
+                    publish_tutorial[branch]= "tutorial" in stacks
 
                 # Download the reputational signing key
                 if args.view:
@@ -502,4 +539,7 @@ if __name__ == "__main__":
 
         # Only do this once at the end per toplevel branch mirror
         for branch in toplevel_branch:
+            if publish_tutorial.get(branch, False):
+                publish_keys(f"s3://{args.bucket}/{branch}/tutorial", gnu_pg_home, workdir=tempdir, dryrun=args.dryrun)
+
             publish_keys(f"s3://{args.bucket}/{branch}", gnu_pg_home, workdir=tempdir, dryrun=args.dryrun)
