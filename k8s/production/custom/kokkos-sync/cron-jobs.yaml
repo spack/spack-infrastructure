@@ -16,7 +16,7 @@ spec:
           restartPolicy: Never
           containers:
           - name: sync
-            image: ghcr.io/spack/ci-bridge:0.0.61
+            image: ghcr.io/spack/ci-bridge:0.0.62
             imagePullPolicy: IfNotPresent
             resources:
               requests:
